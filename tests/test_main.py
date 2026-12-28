@@ -140,6 +140,7 @@ class ToolCallingTests(unittest.TestCase):
     def test_new_tool_is_advertised_validated_and_dispatched(self):
         echo = Mock(return_value={"echo": "hello"})
         echo_tool = {"description": "Echo text.", "args_model": EchoArgs, "handler": echo}
+        expected_tools = set(TOOLS) | {"echo"}
         echo_call = SimpleNamespace(
             type="function_call", name="echo", call_id="echo_1",
             arguments=json.dumps({"text": "hello"}),
@@ -152,7 +153,7 @@ class ToolCallingTests(unittest.TestCase):
         echo.assert_called_once_with(text="hello")
         self.bash.assert_called_once()
         request = self.client.responses.create.call_args.kwargs
-        self.assertEqual({tool["name"] for tool in request["tools"]}, {"bash", "echo"})
+        self.assertEqual({tool["name"] for tool in request["tools"]}, expected_tools)
         result = request["input"][-1]
         self.assertEqual(result["call_id"], "echo_1")
         self.assertEqual(json.loads(result["output"]), {"echo": "hello"})

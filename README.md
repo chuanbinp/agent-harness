@@ -63,11 +63,26 @@ After the twentieth tool request, the model gets a final request with tools
 disabled. Any extra tool calls receive limit-error results. The current reply
 then stops, and you can enter another message.
 
+## File tools
+
+- `read_file(path)` returns a file's path and UTF-8 content.
+- `write_file(path, content)` creates or overwrites a file and returns the number
+  of bytes written. Missing parent directories are created; empty content is allowed.
+- `edit_file(path, old_text, new_text)` replaces exactly one literal match.
+  Missing or ambiguous matches return an error without changing the file.
+  `old_text` must be nonempty; empty `new_text` deletes the matched text.
+
+Paths are relative to the current working directory. Absolute paths and symlink
+escapes outside that directory are rejected. These are local filesystem tools;
+these path checks do not restrict the separate Bash tool or provide a sandbox.
+All tools share the existing 20-request budget and error handling.
+
 ## Code layout
 
 - `main.py`: chat loop, model requests, tool budget, and terminal rendering.
 - `tools/__init__.py`: tool registry, API definitions, validation, and dispatch.
 - `tools/bash.py`: Bash argument schema and local command execution.
+- `tools/files.py`: file argument schemas, path validation, and read/write/edit functions.
 - `tests/`: deterministic tests using mocked model responses and tool handlers.
 
 ## Add a tool
@@ -76,10 +91,10 @@ Write a Pydantic argument model and a handler function, then add an entry to
 `TOOLS` in `tools/__init__.py`:
 
 ```python
-TOOLS["read_file"] = {
-    "description": "Read a file.",
-    "args_model": ReadFileArgs,
-    "handler": read_file,
+TOOLS["word_count"] = {
+    "description": "Count words in text.",
+    "args_model": WordCountArgs,
+    "handler": word_count,
 }
 ```
 

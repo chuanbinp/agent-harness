@@ -3,12 +3,28 @@
 import json
 
 from .bash import BashArgs, bash
+from .files import EditFileArgs, ReadFileArgs, WriteFileArgs, edit_file, read_file, write_file
 
 TOOLS = {
     "bash": {
         "description": "Run a Bash command on the local machine in the current directory.",
         "args_model": BashArgs,
         "handler": bash,
+    },
+    "read_file": {
+        "description": "Read a project-relative UTF-8 text file.",
+        "args_model": ReadFileArgs,
+        "handler": read_file,
+    },
+    "write_file": {
+        "description": "Create or overwrite a project-relative UTF-8 text file. Creates parent directories.",
+        "args_model": WriteFileArgs,
+        "handler": write_file,
+    },
+    "edit_file": {
+        "description": "Replace exactly one occurrence of old_text in a project-relative UTF-8 file.",
+        "args_model": EditFileArgs,
+        "handler": edit_file,
     },
 }
 
