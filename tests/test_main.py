@@ -55,6 +55,31 @@ class ToolCallingTests(unittest.TestCase):
         self.assertEqual(json.loads(result["output"])["stdout"], "hello")
         self.assertTrue(all(request.kwargs["tools"][0]["name"] == "bash" for request in requests))
 
+    def test_screenshot_reaches_model_as_image_without_printing_base64(self):
+        self.call.name = "browser_execute"
+        self.call.arguments = '{"args":["screenshot"],"timeout_seconds":20}'
+        image_url = "data:image/png;base64,IMAGE_PAYLOAD_MUST_NOT_BE_PRINTED"
+        result = {
+            "exit_code": 0, "screenshot": {"width": 640, "height": 480, "bytes": 12345},
+            "image_url": image_url,
+        }
+        self.client.responses.create.side_effect = [self.first, self.final]
+        messages = []
+        output = io.StringIO()
+        with patch.dict(TOOLS['browser_execute'], {'handler': Mock(return_value=result)}), redirect_stdout(output):
+            self.assertIs(reply(self.client, "test/model", messages, "Check the UI"), self.final)
+        tool_result = self.client.responses.create.call_args.kwargs['input'][-1]
+        self.assertEqual(tool_result['call_id'], self.call.call_id)
+        self.assertEqual(tool_result['output'][1], {'type': 'input_image', 'image_url': image_url})
+        metadata = json.loads(tool_result['output'][0]['text'])
+        self.assertEqual(metadata['screenshot']['width'], 640)
+        self.assertNotIn('image_url', metadata)
+        self.assertEqual(messages[-1], tool_result)
+        self.assertIn('12345', output.getvalue())
+        self.assertNotIn('IMAGE_PAYLOAD_MUST_NOT_BE_PRINTED', output.getvalue())
+        self.assertNotIn('data:image', output.getvalue())
+        self.assertEqual(result['image_url'], image_url)  # Serialization does not mutate the tool result.
+
     def test_bad_arguments_never_execute(self):
         self.call.arguments = "{"
         self.client.responses.create.side_effect = [self.first, self.final]

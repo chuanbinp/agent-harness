@@ -18,6 +18,12 @@ def pretty_json(value):
     return json.dumps(value, indent=2, ensure_ascii=False)
 
 
+def print_tool_result(output):
+    if isinstance(output, list):
+        output = "\n".join(part["text"] for part in output if part["type"] == "input_text")
+    console.print(f"Result:\n{pretty_json(output)}\n", soft_wrap=True)
+
+
 def print_answer(text):
     if not console.is_terminal:
         print(pretty_json(text), end="\n\n")

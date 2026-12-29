@@ -27,7 +27,11 @@ TOOLS = {
         "handler": None,
     },
     "browser_execute": {
-        "description": "Execute agent-browser arguments directly inside the sandbox's persistent browser session.",
+        "description": (
+            "Execute agent-browser arguments inside the sandbox's persistent browser session. "
+            'Use ["screenshot"] or ["screenshot", "--full"] to return an image you can inspect. '
+            'A path, e.g. ["screenshot", "/tmp/page.png"], saves the image without sending it to the model.'
+        ),
         "args_model": BrowserExecuteArgs,
         "handler": None,
     },
@@ -75,6 +79,13 @@ def execute_tool(name, arguments):
         tool = TOOLS[name]
         args = tool["args_model"].model_validate_json(arguments)
         result = tool["handler"](**args.model_dump())
+        if isinstance(result, dict) and "image_url" in result:
+            metadata = result.copy()
+            image_url = metadata.pop("image_url")
+            return [
+                {"type": "input_text", "text": json.dumps(metadata)},
+                {"type": "input_image", "image_url": image_url},
+            ]
         return json.dumps(result)
     except SandboxError:
         raise

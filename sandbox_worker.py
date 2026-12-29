@@ -1,5 +1,6 @@
 """Standard-library operations executed inside the sandbox via JSON stdin."""
 
+import base64
 import http.client
 import json
 import os
@@ -9,6 +10,7 @@ import signal
 import socket
 import ssl
 import stat
+import struct
 import subprocess
 import sys
 import tempfile
@@ -19,6 +21,7 @@ import urllib.parse
 FILE_LIMIT = 1024 * 1024
 MAX_FILES = 500
 COMMAND_OUTPUT_LIMIT = 16 * 1024
+SCREENSHOT_PIXEL_LIMIT = 8_000_000
 TOTAL_LIMIT = 10 * FILE_LIMIT
 TAVILY_PLACEHOLDER = "sbx-harness-tavily"
 PRIVATE_HTTP_TARGETS = (
@@ -149,7 +152,36 @@ def browser_help(command):
 
 
 def browser_execute(args, timeout_seconds):
+    if args in (["screenshot"], ["screenshot", "--full"]):
+        return _screenshot(args, timeout_seconds)
     return _run_command(["/usr/local/bin/agent-browser", *args], timeout_seconds)
+
+
+def _screenshot(args, timeout_seconds):
+    with tempfile.TemporaryDirectory(prefix="harness-screenshot-") as directory:
+        path = Path(directory) / "page.png"
+        result = _run_command(
+            ["/usr/local/bin/agent-browser", "screenshot", str(path), *args[1:]],
+            timeout_seconds,
+        )
+        if result["exit_code"] != 0 or result["timed_out"]:
+            return result
+        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+        with os.fdopen(descriptor, "rb") as stream:
+            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+                raise ValueError("Screenshot must be a regular PNG file")
+            image = stream.read(FILE_LIMIT + 1)
+        if len(image) > FILE_LIMIT:
+            raise ValueError("Screenshot exceeds 1 MiB; use a smaller viewport")
+        if len(image) < 33 or image[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
+            raise ValueError("Invalid PNG screenshot")
+        width, height = struct.unpack(">II", image[16:24])
+        if not width or not height or width * height > SCREENSHOT_PIXEL_LIMIT:
+            raise ValueError("Screenshot exceeds 8 million pixels or has invalid dimensions")
+        result["stdout"] = "Screenshot captured and attached to the model."
+        result["screenshot"] = {"width": width, "height": height, "bytes": len(image)}
+        result["image_url"] = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
+        return result
 
 
 def web_search(query):

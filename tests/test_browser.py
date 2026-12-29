@@ -1,11 +1,14 @@
+import base64
 import json
+import os
+import struct
 from pathlib import Path
 import sys
 import tempfile
 import unittest
 from unittest.mock import patch
 
-from sandbox_worker import COMMAND_OUTPUT_LIMIT, _run_command, browser_execute, browser_help
+from sandbox_worker import COMMAND_OUTPUT_LIMIT, FILE_LIMIT, _run_command, browser_execute, browser_help
 from tools import TOOLS, bind_tools, execute_tool
 
 
@@ -53,3 +56,93 @@ class BrowserTests(unittest.TestCase):
                 box.call.return_value = {'stdout': 'help'}
                 self.assertEqual(json.loads(execute_tool('browser_help', '{"command":""}')), {'stdout': 'help'})
                 box.call.assert_called_once_with('browser_help', command='')
+
+
+PNG = base64.b64decode(
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mP8/x8AAwMCAO+jB9kAAAAASUVORK5CYII="
+)
+
+
+class ScreenshotTests(unittest.TestCase):
+    def capture(self, image, args=None):
+        paths = []
+
+        def run(command, timeout):
+            path = Path(command[2])
+            paths.append(path)
+            path.write_bytes(image)
+            return {"exit_code": 0, "timed_out": False, "stdout": "Saved"}
+
+        try:
+            with patch('sandbox_worker._run_command', side_effect=run) as runner:
+                result = browser_execute(args or ["screenshot"], 20)
+                self.assertEqual(runner.call_args.args[1], 20)
+                self.assertEqual(runner.call_args.args[0][3:], (args or ["screenshot"])[1:])
+                return result
+        finally:
+            self.assertEqual(len(paths), 1)
+            self.assertFalse(paths[0].parent.exists())
+
+    def test_viewport_and_full_page_images_are_encoded_without_stdout_truncation(self):
+        image = PNG + b"x" * COMMAND_OUTPUT_LIMIT
+        for args in (["screenshot"], ["screenshot", "--full"]):
+            with self.subTest(args=args):
+                result = self.capture(image, args)
+                self.assertEqual(result["screenshot"], {"width": 1, "height": 1, "bytes": len(image)})
+                self.assertEqual(base64.b64decode(result["image_url"].split(",", 1)[1]), image)
+                self.assertNotIn("base64", result["stdout"])
+
+    def test_invalid_png_and_oversized_images_are_rejected_and_removed(self):
+        for image in (b"not an image", PNG[:24], PNG + b"x" * FILE_LIMIT):
+            with self.subTest(size=len(image)), self.assertRaises(ValueError):
+                self.capture(image)
+
+    def test_invalid_or_excessive_dimensions_are_rejected(self):
+        for width, height in ((0, 1), (1, 0), (4000, 2001)):
+            image = PNG[:16] + struct.pack(">II", width, height) + PNG[24:]
+            with self.subTest(dimensions=(width, height)), self.assertRaises(ValueError):
+                self.capture(image)
+
+    def test_failed_or_timed_out_capture_returns_no_image(self):
+        for failure in (
+            {"exit_code": 1, "timed_out": False, "stderr": "Capture failed"},
+            {"exit_code": -9, "timed_out": True},
+        ):
+            with self.subTest(failure=failure), patch('sandbox_worker._run_command', return_value=failure) as run:
+                self.assertEqual(browser_execute(["screenshot"], 20), failure)
+                self.assertFalse(Path(run.call_args.args[0][2]).parent.exists())
+
+    def test_missing_output_is_a_recoverable_tool_error(self):
+        with (
+            patch.dict(TOOLS['browser_execute'], {'handler': browser_execute}),
+            patch('sandbox_worker._run_command', return_value={"exit_code": 0, "timed_out": False}),
+        ):
+            result = execute_tool('browser_execute', '{"args":["screenshot"],"timeout_seconds":20}')
+        self.assertIn('error', json.loads(result))
+
+    def test_symlinks_and_nonregular_files_are_rejected(self):
+        paths = []
+        for kind in ('symlink', 'directory', 'fifo'):
+            def run(command, timeout):
+                path = Path(command[2])
+                paths.append(path)
+                if kind == 'symlink':
+                    target = path.with_name('source.png')
+                    target.write_bytes(PNG)
+                    path.symlink_to(target)
+                elif kind == 'directory':
+                    path.mkdir()
+                else:
+                    os.mkfifo(path)
+                return {"exit_code": 0, "timed_out": False}
+
+            with self.subTest(kind=kind), patch('sandbox_worker._run_command', side_effect=run):
+                with self.assertRaises((ValueError, OSError)):
+                    browser_execute(["screenshot"], 20)
+            self.assertFalse(paths[-1].parent.exists())
+
+    def test_explicit_paths_and_command_help_keep_normal_cli_behavior(self):
+        for args in (["screenshot", "/tmp/saved.png"], ["screenshot", "--help"]):
+            with patch('sandbox_worker._run_command', return_value={"exit_code": 0}) as run:
+                self.assertEqual(browser_execute(args, 20), {"exit_code": 0})
+                run.assert_called_once_with(["/usr/local/bin/agent-browser", *args], 20)

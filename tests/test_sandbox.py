@@ -1,4 +1,6 @@
+import base64
 import json
+import struct
 import os
 from pathlib import Path
 import subprocess
@@ -317,6 +319,16 @@ class RealSandboxTest(unittest.TestCase):
                 self.assertEqual(browser['exit_code'], 0, browser)
                 snapshot = call('browser_execute', args=['snapshot'], timeout_seconds=20)
                 self.assertIn('Browser ready', snapshot['stdout'])
+                for args in (["screenshot"], ["screenshot", "--full"]):
+                    image_result = execute_tool('browser_execute', json.dumps({'args': args, 'timeout_seconds': 20}))
+                    self.assertIsInstance(image_result, list)
+                    metadata = json.loads(image_result[0]['text'])['screenshot']
+                    image = base64.b64decode(image_result[1]['image_url'].split(',', 1)[1])
+                    self.assertEqual(image[:8], b'\x89PNG\r\n\x1a\n')
+                    self.assertEqual(struct.unpack('>II', image[16:24]), (metadata['width'], metadata['height']))
+                    self.assertEqual(len(image), metadata['bytes'])
+                leftovers = call('bash', command="find /tmp -maxdepth 1 -name 'harness-screenshot-*' -print", timeout_seconds=5)
+                self.assertEqual(leftovers['stdout'], '')
                 public = call('browser_execute', args=['open', 'https://example.com'], timeout_seconds=30)
                 self.assertEqual(public['exit_code'], 0, public)
                 request = urllib.request.Request(

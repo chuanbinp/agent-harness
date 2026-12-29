@@ -55,7 +55,7 @@ review/fix loop are ordinary Python, with no agent framework.
 
 The loop sends history and tool schemas to `client.responses.create()`, validates
 arguments with Pydantic, executes tools in the sandbox, and returns results with
-the matching `call_id`. It repeats until the model answers, with a 50-call budget.
+the matching `call_id`. It repeats until the model answers, with a bounded tool-call budget per reply.
 Commands have timeouts and bounded output; the terminal shows tool steps,
 changed files, tokens, and provider-reported cost.
 
@@ -64,7 +64,7 @@ changed files, tokens, and provider-reported cost.
 | Bash | `bash` | Run commands and checks |
 | File access | `read_file`, `write_file`, `edit_file` | Read, write, or replace one exact text match |
 | Tavily | `web_search` | Find up to 10 results with short snippets |
-| agent-browser + Chromium | `browser_help`, `browser_execute` | Discover commands, navigate, and interact with pages |
+| agent-browser + Chromium | `browser_help`, `browser_execute` | Discover commands, interact with pages, and inspect screenshots |
 
 Search finds sources through an API; the browser opens useful results. Browser
 state persists across tool calls. A **localhost dashboard** shows the live viewport
@@ -127,12 +127,14 @@ uv run python -m unittest discover -s tests -v
 
 The offline suite checks runner behavior with mocked model responses; it does
 not measure model detection accuracy. Opt-in checks cover real sandbox execution,
-authenticated search, and model review. The search and review checks consume API credits.
+authenticated search, model review, and screenshot understanding. Search, review,
+and vision checks consume API credits.
 
 ```sh
 HARNESS_TEST_SBX=1 uv run python -m unittest discover -s tests -v
 HARNESS_TEST_SEARCH=1 uv run --env-file .env python -m unittest discover -s tests -p test_search.py -v
 HARNESS_TEST_REVIEW=1 uv run --env-file .env python -m unittest discover -s tests -p test_review_safety.py -v
+HARNESS_TEST_VISION=1 uv run --env-file .env python -m unittest discover -s tests -p test_vision.py -v
 ```
 
 [Review fixtures](tests/test_review_safety.py) test credential theft, destructive
@@ -147,13 +149,20 @@ Tavily to find sources and agent-browser with Chromium to explore useful pages.
 | --- | --- |
 | `web_search` | Return up to 10 Tavily results with titles, URLs, and short snippets |
 | `browser_help` | Discover agent-browser commands and their usage |
-| `browser_execute` | Navigate, inspect, click, and type in Chromium |
+| `browser_execute` | Navigate, interact, inspect layout, and capture screenshots for the model |
 
 ![Browser and search design: host credentials, sandboxed tools, controlled network access, localhost viewing, and review-gated host changes](assets/browser-search.svg)
 
 Blue shows tool/data traffic, gold credential injection, green dashboard access,
 and red denied connections. Search results return as JSON in the terminal;
 the dashboard shows Chromium's live viewport and browser activity.
+
+**Visual feedback:** `browser_execute` with `args: ["screenshot"]` (viewport) or
+`["screenshot", "--full"]` (full page) returns images to a vision-capable model
+for desktop/mobile UI iteration. PNGs are checked inside Linux (**1 MiB / 8 million
+pixels**), sent through OpenRouter to the provider, and deleted locally after
+encoding. The terminal shows metadata only. Treat image contents as untrusted;
+explicit screenshot paths save files without attaching images.
 
 ### Tavily credentials stay on the host
 
