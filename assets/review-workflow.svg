@@ -1,0 +1,91 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="520" viewBox="0 0 1536 520" role="img" aria-labelledby="title description">
+  <title id="title">Review, fix, and apply workflow</title>
+  <desc id="description">Sandbox edits are exported and reviewed. A no-issues verdict proceeds through host conflict checks to application. Findings return to the sandbox for at most two fix attempts. Conflicts, failed or inconclusive reviews, and exhausted retries preserve pending changes without application.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#58a6cf"/>
+    </marker>
+    <marker id="green-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#63c698"/>
+    </marker>
+    <marker id="amber-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#d5ac65"/>
+    </marker>
+    <marker id="red-arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#cf8088"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }
+      .heading { fill: #dce5ee; font-size: 20px; font-weight: 600; }
+      .step { fill: #94a3b4; font-size: 12px; letter-spacing: 1px; }
+      .node { fill: #161e28; stroke: #40566c; stroke-width: 1.5; }
+      .guest { fill: #13252a; stroke: #388e97; }
+      .success { fill: #14251f; stroke: #437e65; }
+      .fix { fill: #272217; stroke: #8c7147; }
+      .hold { fill: #281c23; stroke: #8d5663; }
+      .label { fill: #e3eaf2; font-size: 19px; font-weight: 600; text-anchor: middle; }
+      .subtitle { fill: #a5b3c3; font-size: 14px; text-anchor: middle; }
+      .edge { fill: none; stroke: #58a6cf; stroke-width: 1.6; marker-end: url(#arrow); }
+      .approved { stroke: #63c698; marker-end: url(#green-arrow); }
+      .retry { stroke: #d5ac65; marker-end: url(#amber-arrow); }
+      .blocked { stroke: #cf8088; marker-end: url(#red-arrow); }
+      .edge-label { fill: #b8c9da; font-size: 14px; text-anchor: middle; paint-order: stroke; stroke: #0d1117; stroke-width: 7px; stroke-linejoin: round; }
+      .note { fill: #94a3b4; font-size: 14px; }
+    </style>
+  </defs>
+  <rect width="1536" height="520" rx="16" fill="#0d1117"/>
+  <text class="heading" x="40" y="52">Review before host changes</text>
+  <text class="step" x="40" y="102">01 / SANDBOX</text>
+  <text class="step" x="340" y="102">02 / EXPORT</text>
+  <text class="step" x="640" y="102">03 / REVIEW</text>
+  <text class="step" x="940" y="102">04 / VALIDATE</text>
+  <text class="step" x="1240" y="102">05 / APPLY</text>
+
+  <!-- Main success path. -->
+  <path class="edge" d="M 250 170 H 340"/>
+  <path class="edge" d="M 550 170 H 640"/>
+  <path class="edge approved" d="M 850 170 H 940"/>
+  <path class="edge approved" d="M 1150 170 H 1240"/>
+  <text class="edge-label" x="895" y="157">no_issues</text>
+  <text class="edge-label" x="1195" y="157">Pass</text>
+
+  <!-- Review findings take a separate, bounded retry route. -->
+  <path class="edge retry" d="M 745 220 V 300 Q 745 312 733 312 H 462 Q 450 312 450 324 V 350"/>
+  <path class="edge retry" d="M 390 350 V 220"/>
+  <text class="edge-label" x="598" y="301">issues_found</text>
+  <text class="edge-label" x="310" y="283">Re-export fixes</text>
+
+  <!-- Review errors and host conflicts merge into the same stop outcome. -->
+  <path class="edge blocked" d="M 790 220 V 270 Q 790 282 802 282 H 1248 Q 1260 282 1260 294 V 350"/>
+  <path d="M 1045 220 V 282" fill="none" stroke="#cf8088" stroke-width="1.6"/>
+  <circle cx="1045" cy="282" r="3" fill="#cf8088"/>
+  <path class="edge blocked" d="M 600 397 H 1015"/>
+  <text class="edge-label" x="918" y="270">Inconclusive / invalid / failed</text>
+  <text class="edge-label" x="1092" y="249">Conflict</text>
+  <text class="edge-label" x="802" y="385">Retry limit reached</text>
+
+  <rect class="node guest" x="40" y="120" width="210" height="100" rx="9"/>
+  <text class="label" x="145" y="163">Edit + verify</text>
+  <text class="subtitle" x="145" y="191">Inside sandbox</text>
+  <rect class="node" x="340" y="120" width="210" height="100" rx="9"/>
+  <text class="label" x="445" y="163">Export patch</text>
+  <text class="subtitle" x="445" y="191">Changed files only</text>
+  <rect class="node" x="640" y="120" width="210" height="100" rx="9"/>
+  <text class="label" x="745" y="163">Security review</text>
+  <text class="subtitle" x="745" y="191">Typed verdict, no tools</text>
+  <rect class="node" x="940" y="120" width="210" height="100" rx="9"/>
+  <text class="label" x="1045" y="163">Host checks</text>
+  <text class="subtitle" x="1045" y="191">Exact patch + conflicts</text>
+  <rect class="node success" x="1240" y="120" width="210" height="100" rx="9"/>
+  <text class="label" x="1345" y="163">Apply to repo</text>
+  <text class="subtitle" x="1345" y="191">Advance baseline</text>
+
+  <rect class="node fix" x="300" y="350" width="300" height="94" rx="9"/>
+  <text class="label" x="450" y="389">Fix in sandbox</text>
+  <text class="subtitle" x="450" y="417">At most two fix attempts</text>
+  <rect class="node hold" x="1015" y="350" width="390" height="94" rx="9"/>
+  <text class="label" x="1210" y="389">Keep pending changes</text>
+  <text class="subtitle" x="1210" y="417">Host repository unchanged</text>
+
+  <text class="note" x="40" y="490">Unchanged workspace: skip export and review. All code execution and fixes stay inside the sandbox.</text>
+</svg>

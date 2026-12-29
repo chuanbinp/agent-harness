@@ -1,0 +1,69 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="704" viewBox="0 0 1536 704" role="img" aria-labelledby="title description">
+  <title id="title">Agent Harness architecture</title>
+  <desc id="description">A Docker sandbox above the host contains a Python worker and copied workspace. Within the host, the agent loop, review gate, and Git repository align left to right. OpenRouter sits below. Separate routes show tool execution, snapshot transfer, export, review, and checked application.</desc>
+  <defs>
+    <marker id="arrow" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+      <path d="M 0 0 L 10 5 L 0 10 Z" fill="#58a6cf"/>
+    </marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }
+      .boundary { fill: none; stroke: #303b47; stroke-width: 1.5; }
+      .boundary-title { fill: #dce5ee; font-size: 18px; font-weight: 600; }
+      .muted { fill: #94a3b4; font-size: 14px; }
+      .node { fill: #161e28; stroke: #40566c; stroke-width: 1.5; }
+      .guest-node { fill: #13252a; stroke: #388e97; }
+      .label { fill: #e3eaf2; font-size: 19px; font-weight: 600; text-anchor: middle; }
+      .subtitle { fill: #a5b3c3; font-size: 14px; text-anchor: middle; }
+      .edge { fill: none; stroke: #58a6cf; stroke-width: 1.6; marker-end: url(#arrow); }
+      .both { marker-start: url(#arrow); }
+      .edge-label { fill: #b8c9da; font-size: 14px; text-anchor: middle; paint-order: stroke; stroke: #0d1117; stroke-width: 7px; stroke-linejoin: round; }
+    </style>
+  </defs>
+  <rect width="1536" height="704" rx="16" fill="#0d1117"/>
+
+  <!-- Boundaries and nodes share a fixed grid. -->
+  <rect class="boundary" x="32" y="300" width="1472" height="240" rx="12"/>
+  <text class="boundary-title" x="56" y="334">Host</text>
+  <text class="muted" x="112" y="334">Credentials and control</text>
+  <rect class="boundary" x="416" y="32" width="696" height="208" rx="12"/>
+  <text class="boundary-title" x="440" y="66">Docker Sandbox</text>
+  <text class="muted" x="440" y="88">No host mounts · outbound deny policy</text>
+
+  <!-- Dedicated routes separate model traffic from project-file transfers. -->
+  <path class="edge both" d="M 312 380 V 292 Q 312 280 324 280 H 560 Q 572 280 572 268 V 200"/>
+  <path class="edge both" d="M 696 156 H 832"/>
+  <path class="edge" d="M 904 200 V 380"/>
+  <path class="edge" d="M 1348 380 V 280 Q 1348 268 1336 268 H 1012 Q 1000 268 1000 256 V 200"/>
+  <path class="edge" d="M 1112 424 H 1224"/>
+  <path class="edge both" d="M 220 468 V 618 Q 220 630 232 630 H 1224"/>
+  <path class="edge both" d="M 1348 592 V 578 Q 1348 566 1336 566 H 1068 Q 1056 566 1056 554 V 468"/>
+
+  <text class="edge-label" x="380" y="269">JSON via sbx exec</text>
+  <text class="edge-label" x="764" y="143">File operations</text>
+  <text class="edge-label" x="996" y="345">Validated export</text>
+  <text class="edge-label" x="1200" y="257">Initial snapshot</text>
+  <text class="edge-label" x="1168" y="412">Checked patch</text>
+  <text class="edge-label" x="640" y="619">Responses API</text>
+  <text class="edge-label" x="1192" y="555">Separate review · no tools</text>
+
+  <rect class="node" x="96" y="380" width="248" height="88" rx="9"/>
+  <text class="label" x="220" y="417">Python agent loop</text>
+  <text class="subtitle" x="220" y="443">OpenAI SDK</text>
+
+  <rect class="node guest-node" x="448" y="112" width="248" height="88" rx="9"/>
+  <text class="label" x="572" y="149">Python worker</text>
+  <text class="subtitle" x="572" y="175">Tools: bash · read · write · edit</text>
+  <rect class="node guest-node" x="832" y="112" width="248" height="88" rx="9"/>
+  <text class="label" x="956" y="149">Project workspace</text>
+  <text class="subtitle" x="956" y="175">Copied files, isolated edits</text>
+
+  <rect class="node" x="864" y="380" width="248" height="88" rx="9"/>
+  <text class="label" x="988" y="417">Review + apply gate</text>
+  <text class="subtitle" x="988" y="443">Security checks + Git validation</text>
+  <rect class="node" x="1224" y="380" width="248" height="88" rx="9"/>
+  <text class="label" x="1348" y="417">Target Git repository</text>
+  <text class="subtitle" x="1348" y="443">Host working files</text>
+  <rect class="node" x="1224" y="592" width="248" height="76" rx="9"/>
+  <text class="label" x="1348" y="624">OpenRouter</text>
+  <text class="subtitle" x="1348" y="649">Model API</text>
+</svg>

@@ -9,26 +9,9 @@ ordinary Python without an agent framework.
 
 ## Architecture
 
-```mermaid
-flowchart LR
-    Model["OpenRouter"]
-    subgraph Host["Host: credentials and control"]
-        Runner["Python agent loop"]
-        Gate["Review and apply gate"]
-        Repo["Target Git repository"]
-    end
-    subgraph Guest["Docker Sandbox: no host mounts"]
-        Worker["Python worker: Bash and file tools"]
-        Workspace["Copied project workspace"]
-    end
-    Runner <-->|"Responses API"| Model
-    Runner <-->|"JSON via sbx exec"| Worker
-    Repo -->|"Initial snapshot"| Workspace
-    Worker <--> Workspace
-    Workspace -->|"Validated export"| Gate
-    Gate <-->|"Separate tool-free review"| Model
-    Gate -->|"Checked patch"| Repo
-```
+![Architecture: host agent, Docker sandbox, review gate, target repository, and OpenRouter](assets/architecture.svg)
+
+<!-- Fixed SVG coordinates keep this layout consistent across GitHub and local previews. -->
 
 - **Sandboxed execution:** one mountless sandbox per session, a digest-pinned
   image, 2 CPUs / 2 GiB RAM, and an outbound deny policy. Credentials stay on the
@@ -61,17 +44,7 @@ standard-library sandbox worker. New tools do not require changes to the loop.
 
 ## Review, fix, apply
 
-```mermaid
-flowchart TD
-    Edit["Edit and verify inside the sandbox"] --> Export["Export changed files and patch"]
-    Export --> Verdict{"Validated review verdict"}
-    Verdict -->|"no_issues"| Check["Check patch integrity and host conflicts"]
-    Check -->|"Pass"| Apply["Apply to the host repository"]
-    Check -->|"Conflict"| Hold["Keep pending changes without applying"]
-    Verdict -->|"issues_found"| Fix["Fix in sandbox: at most two retries"]
-    Fix --> Export
-    Verdict -->|"Inconclusive, failed, or retries exhausted"| Hold
-```
+![Review, fix, and apply: checked success path, bounded fixes, and blocked application](assets/review-workflow.svg)
 
 Only workspace changes trigger export and review; follow-up questions preserve
 existing artifacts. Each reply has a 20-tool budget. Bash commands have a
