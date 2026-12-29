@@ -1,0 +1,270 @@
+"""One mountless sbx session, shared by every tool in a chat."""
+
+import json
+import os
+from pathlib import Path
+import resource
+import shutil
+import subprocess
+import sys
+import tempfile
+from uuid import uuid4
+
+from display import print_file_changes
+from sandbox_worker import FILE_LIMIT, SKIP, protected, validate_snapshot
+
+KIT = "docker.io/sbx/shell@sha256:8c717c549fb6290283d8544d972d7ebe0b846293a44a9beb33028703a9bc8f0e"
+WORKSPACE = "/home/agent/workspace"
+TRANSPORT_LIMIT = 64 * 1024 * 1024
+
+
+class SandboxError(RuntimeError):
+    """A fatal lifecycle or transport failure; never fall back to the host."""
+
+
+def _output_limit():
+    resource.setrlimit(resource.RLIMIT_FSIZE, (TRANSPORT_LIMIT, TRANSPORT_LIMIT))
+
+
+def project_snapshot(repo):
+    names = subprocess.check_output(
+        ["git", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=repo,
+    ).decode().split('\0')
+    files = {}
+    for name in sorted(set(names) - {""}):
+        if protected(name) or any(part in SKIP for part in Path(name).parts):
+            continue
+        path = repo / name
+        if path.is_symlink() or not path.resolve().is_relative_to(repo):
+            raise SandboxError(f"Input symlink or path escape: {name}")
+        if not path.exists():  # A tracked file already deleted in the working tree.
+            continue
+        if not path.is_file() or path.stat().st_size > FILE_LIMIT:
+            raise SandboxError(f"Expected a text file of at most 1 MiB: {name}")
+        files[name] = path.read_bytes().decode('utf-8')
+        validate_snapshot(files)
+    return files
+
+
+def _write_files(root, files):
+    root.mkdir()
+    for name, content in files.items():
+        path = root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(content.encode("utf-8"))
+
+
+def make_patch(before, after):
+    """Let Git produce a patch, including additions, deletions, and empty files."""
+    with tempfile.TemporaryDirectory() as directory:
+        root = Path(directory)
+        for side, files in (("a", before), ("b", after)):
+            _write_files(root / side, files)
+        result = subprocess.run(
+            ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
+             "--no-renames", "--no-prefix", "--", "a", "b"],
+            cwd=root, capture_output=True,
+        )
+        if result.returncode not in (0, 1):  # Git returns 1 when files differ.
+            raise SandboxError(f"Patch export failed: {result.stderr}")
+        return result.stdout.decode("utf-8")
+
+
+class Sandbox:
+    def __init__(self, repo):
+        self.repo = Path(repo).resolve()
+        self.name = f"harness-{uuid4().hex[:12]}"
+        self.output = Path.cwd() / '.agent-harness'
+        self.executable = shutil.which('sbx')
+        self.worker = Path(__file__).with_name('sandbox_worker.py').read_text()
+        self.env = {
+            key: value for key, value in os.environ.items()
+            if key in {'HOME', 'PATH', 'USER', 'LOGNAME', 'TMPDIR', 'LANG'}
+        }
+        self.created = False
+        self.ready = False
+        self.exported_files = None
+
+    def _cli(self, *args, stdin=None, timeout=30, allowed=(0,)):
+        if not self.executable:
+            raise SandboxError('Install sbx, sign in, and start its daemon first')
+        with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
+            try:
+                result = subprocess.run(
+                    [self.executable, '--no-input', *args],
+                    input=stdin, text=True, env=self.env, stdout=out, stderr=err,
+                    timeout=timeout, preexec_fn=_output_limit,
+                )
+            except (OSError, subprocess.TimeoutExpired) as error:
+                raise SandboxError(f'sbx {args[0]} failed: {error}') from error
+            out.seek(0)
+            err.seek(0)
+            if result.returncode not in allowed:
+                raise SandboxError(f'sbx {args[0]} failed: {err.read(4000).decode(errors="replace")}')
+            data = out.read(TRANSPORT_LIMIT + 1)
+            if len(data) > TRANSPORT_LIMIT:
+                raise SandboxError('Sandbox output exceeded its transport limit')
+            return data.decode()
+
+    def _request(self, operation, arguments, timeout=30):
+        try:
+            raw = self._cli(
+                'exec', '-i', '--workdir', WORKSPACE, self.name,
+                '/usr/bin/timeout', '--kill-after=2', str(timeout),
+                '/usr/bin/python3', '-I', '-c', self.worker,
+                stdin=json.dumps({'operation': operation, 'arguments': arguments}),
+                timeout=timeout + 5,
+            )
+            result = json.loads(raw)
+            if not isinstance(result, dict) or type(result.get("ok")) is not bool:
+                raise ValueError("Invalid worker envelope")
+        except (ValueError, SandboxError) as error:
+            self.ready = False
+            raise SandboxError(f'Sandbox transport failed: {error}') from error
+
+        if not result["ok"]:
+            raise ValueError(result["error"])
+        return result["result"]
+
+    def _verify(self):
+        info = json.loads(self._cli('inspect', self.name, '--format', 'json'))
+        if any(info.get(k) != [] for k in ('host_mounts', 'runtime_mounts', 'mcp_servers')):
+            raise SandboxError('Unexpected mounts or MCP servers')
+        if info.get('mcp_mode') != 'static' or info.get('secrets') or info.get('published_ports'):
+            raise SandboxError('Unexpected sandbox integrations')
+        for target in ('example.com:443', '1.1.1.1:443'):
+            policy = json.loads(self._cli(
+                'policy', 'check', 'network', '--sandbox', self.name, '--json', target,
+                allowed=(0, 1),
+            ))
+            if policy.get('allowed') is not False or policy.get('deny_kind') != 'explicit':
+                raise SandboxError(f'Network denial missing for {target}')
+        with tempfile.TemporaryDirectory(prefix='harness-canary-') as directory:
+            canary = Path(directory) / 'secret'
+            canary.write_text(uuid4().hex)
+            self.env['HARNESS_CANARY'] = uuid4().hex
+            try:
+                checks = self._request('probe', {'canary': str(canary), 'home': str(Path.home())}, timeout=20)
+            finally:
+                self.env.pop('HARNESS_CANARY', None)
+        if not checks or not all(value is True for value in checks.values()):
+            raise SandboxError(f'Isolation probes failed: {checks}')
+        logs = json.loads(self._cli('policy', 'log', self.name, '--json'))
+        denied = {row['host'] for row in logs.get('blocked', []) if row.get('reason') == 'Denied by local rule'}
+        if logs.get('allowed') or not {'example.com:443', 'one.one.one.one:443'} <= denied:
+            raise SandboxError('Network probes lack matching deny logs')
+
+    def __enter__(self):
+        self.baseline = project_snapshot(self.repo)
+        try:
+            self.created = True
+            self._cli(
+                'create', '--name', self.name, '--skills', 'off', '--static-mcp', 'none',
+                '--deny-network', '**', '--cpus', '2', '--memory', '2g', KIT, timeout=180,
+            )
+            self._verify()
+            self._request('load', {'files': self.baseline})
+            self.ready = True
+            return self
+        except BaseException:
+            try:
+                self.close()
+            except SandboxError as error:
+                print(f"Cleanup failed: {error}", file=sys.stderr)
+            raise
+
+    def call(self, operation, **arguments):
+        if not self.ready:
+            raise SandboxError('Sandbox is not ready')
+        timeout = arguments.get('timeout_seconds', 25) + 5
+        try:
+            return self._request(operation, arguments, timeout=timeout)
+        except ValueError as error:
+            return {"error": str(error)}
+
+    def export(self, *, skip_unchanged=False):
+        files = self._request('snapshot', {})
+        validate_snapshot(files)
+        previous = self.exported_files if self.exported_files is not None else self.baseline
+        if skip_unchanged and files == previous:
+            return
+        workspace = self.output / 'workspace'
+        patch_path = self.output / 'changes.patch'
+        review_path = self.output / 'review.md'
+        if any(path.is_symlink() for path in (self.output, workspace, patch_path, review_path)):
+            raise SandboxError('Export destinations must not be symlinks')
+        if self.repo.is_relative_to(workspace.resolve()):
+            raise SandboxError('Export workspace must not contain the source project')
+        patch = make_patch(self.baseline, files)
+        self.output.mkdir(parents=True, exist_ok=True)
+        review_path.unlink(missing_ok=True)
+        patch_path.unlink(missing_ok=True)
+        if workspace.exists():
+            shutil.rmtree(workspace)
+        _write_files(workspace, files)
+        patch_path.write_text(patch, encoding='utf-8')
+        self.exported_files = files
+        print(f'Exported workspace and patch: {self.output}')
+        if patch:
+            print_file_changes(self.baseline, files)
+        return self.output
+
+    def apply(self, reviewed_patch):
+        """Apply the reviewed export if its affected host files still match the baseline."""
+        if self.exported_files is None:
+            raise ValueError('Export the sandbox changes before applying')
+        expected = make_patch(self.baseline, self.exported_files).encode('utf-8')
+        if reviewed_patch != expected:
+            raise ValueError('Patch differs from the exported changes; not applied')
+        for name in sorted(self.baseline.keys() | self.exported_files.keys()):
+            expected_text = self.baseline.get(name)
+            if expected_text == self.exported_files.get(name):
+                continue
+            path = self.repo / name
+            if (
+                not path.resolve().is_relative_to(self.repo)
+                or any(parent.is_symlink() for parent in (path, *path.parents)
+                       if parent.is_relative_to(self.repo))
+            ):
+                raise SandboxError(f'Unsafe affected path: {name!r}')
+            if expected_text is None:
+                matches = not path.exists()
+            elif path.is_file():
+                with path.open('rb') as stream:
+                    matches = stream.read(FILE_LIMIT + 1) == expected_text.encode('utf-8')
+            else:
+                matches = False
+            if not matches:
+                raise ValueError(f'File changed outside the sandbox: {name!r}; not applied')
+        root = Path(subprocess.check_output(
+            ['git', 'rev-parse', '--show-toplevel'], cwd=self.repo,
+        ).decode().strip()).resolve()
+        command = ['git', '-c', 'core.fsmonitor=false', 'apply']
+        prefix = self.repo.relative_to(root).as_posix()
+        if prefix != '.':
+            command.extend(['--directory', prefix])
+        for options in (['--check'], []):
+            result = subprocess.run(
+                command + options + ['-'], cwd=root,
+                input=reviewed_patch, capture_output=True, timeout=30,
+            )
+            if result.returncode:
+                raise ValueError(f"Patch not applied: {result.stderr.decode(errors='replace').strip()}")
+        self.baseline = self.exported_files.copy()
+
+    def close(self):
+        self.ready = False
+        if self.created:
+            self._cli('rm', '--force', self.name, timeout=60)
+            self.created = False
+
+    def __exit__(self, exc_type, exc, traceback):
+        try:
+            if self.ready:
+                self.export(skip_unchanged=True)
+        except Exception as error:
+            if exc is None:
+                raise
+            print(f'Export failed: {error}', file=sys.stderr)
+        finally:
+            self.close()

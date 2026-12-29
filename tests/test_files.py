@@ -6,17 +6,19 @@ from contextlib import chdir, redirect_stdout
 from pathlib import Path
 from tempfile import TemporaryDirectory
 from types import SimpleNamespace
-from unittest.mock import Mock
+from unittest.mock import Mock, patch
 
 from main import reply
-from tools import execute_tool
-from tools.files import edit_file, read_file, write_file
+from tools import TOOLS, execute_tool
+from sandbox_worker import edit_file, read_file, write_file
 
 
 class FileToolTests(unittest.TestCase):
     def setUp(self):
         self.root = Path(self.enterContext(TemporaryDirectory())).resolve()
         self.enterContext(chdir(self.root))
+        for name, handler in [("read_file", read_file), ("write_file", write_file), ("edit_file", edit_file)]:
+            self.enterContext(patch.dict(TOOLS[name], {"handler": handler}))
 
     def call(self, name, **arguments):
         return json.loads(execute_tool(name, json.dumps(arguments)))

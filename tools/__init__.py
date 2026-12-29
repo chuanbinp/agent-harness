@@ -1,32 +1,40 @@
 """Tool registration, API definitions, and argument validation."""
 
 import json
+from functools import partial
 
-from .bash import BashArgs, bash
-from .files import EditFileArgs, ReadFileArgs, WriteFileArgs, edit_file, read_file, write_file
+from sandbox import SandboxError
+
+from .bash import BashArgs
+from .files import EditFileArgs, ReadFileArgs, WriteFileArgs
 
 TOOLS = {
     "bash": {
-        "description": "Run a Bash command on the local machine in the current directory.",
+        "description": "Run a Bash command inside the isolated project workspace.",
         "args_model": BashArgs,
-        "handler": bash,
+        "handler": None,
     },
     "read_file": {
         "description": "Read a project-relative UTF-8 text file.",
         "args_model": ReadFileArgs,
-        "handler": read_file,
+        "handler": None,
     },
     "write_file": {
         "description": "Create or overwrite a project-relative UTF-8 text file. Creates parent directories.",
         "args_model": WriteFileArgs,
-        "handler": write_file,
+        "handler": None,
     },
     "edit_file": {
         "description": "Replace exactly one occurrence of old_text in a project-relative UTF-8 file.",
         "args_model": EditFileArgs,
-        "handler": edit_file,
+        "handler": None,
     },
 }
+
+
+def bind_tools(sandbox):
+    for name in ("bash", "read_file", "write_file", "edit_file"):
+        TOOLS[name]["handler"] = partial(sandbox.call, name)
 
 
 def tool_definitions():
@@ -51,6 +59,8 @@ def execute_tool(name, arguments):
         args = tool["args_model"].model_validate_json(arguments)
         result = tool["handler"](**args.model_dump())
         return json.dumps(result)
+    except SandboxError:
+        raise
     except Exception as error:
         # Tool errors become results; interrupts and process exit still propagate.
         return json.dumps({"error": str(error)})

@@ -1,112 +1,170 @@
-# Agent Harness from Zero
+# Agent Harness from scratch
 
-A small Python agent harness with interactive chat and model-driven tool calls.
-It uses OpenRouter through the official OpenAI SDK and keeps the execution loop
-simple enough to read and extend.
+A Python coding-agent runtime built around **sandboxed execution** and **review-gated changes**.
 
-## Setup
+The orchestration is built from scratch around `client.responses.create()` in
+the OpenAI SDK, using OpenRouter's compatible Responses endpoint. Conversation
+history, tool dispatch, execution limits, and the review/fix loop are managed in
+ordinary Python without an agent framework.
 
-Requires Python 3.12+, [uv](https://docs.astral.sh/uv/), and Bash.
+## Architecture
+
+```mermaid
+flowchart LR
+    Model["OpenRouter"]
+    subgraph Host["Host: credentials and control"]
+        Runner["Python agent loop"]
+        Gate["Review and apply gate"]
+        Repo["Target Git repository"]
+    end
+    subgraph Guest["Docker Sandbox: no host mounts"]
+        Worker["Python worker: Bash and file tools"]
+        Workspace["Copied project workspace"]
+    end
+    Runner <-->|"Responses API"| Model
+    Runner <-->|"JSON via sbx exec"| Worker
+    Repo -->|"Initial snapshot"| Workspace
+    Worker <--> Workspace
+    Workspace -->|"Validated export"| Gate
+    Gate <-->|"Separate tool-free review"| Model
+    Gate -->|"Checked patch"| Repo
+```
+
+- **Sandboxed execution:** one mountless sandbox per session, a digest-pinned
+  image, 2 CPUs / 2 GiB RAM, and an outbound deny policy. Credentials stay on the
+  host. Configuration checks and host-file / HTTP / TLS probes must pass before
+  tools are enabled; transport failures stop the session.
+- **Review-gated changes:** a separate model request reviews the patch without
+  tools. Pydantic validates its verdict. Before application, the runner checks
+  the exact reviewed bytes, affected host files, paths, and symlinks, then runs
+  `git apply --check`. Unrelated local edits are preserved.
+
+## Agent loop and tools
+
+The loop in [`reply()`](main.py) makes the model/tool protocol explicit:
+
+1. Send conversation history and tool schemas to `client.responses.create()`.
+2. Validate requested function arguments with Pydantic, execute tools inside the
+   sandbox, and append results or ordinary tool errors with the matching `call_id`.
+3. Send the updated history back to the model. Repeat until it returns an answer,
+   bounded by the per-reply tool budget.
+
+| Tool | Purpose |
+| --- | --- |
+| `bash` | Run commands and checks with timeouts and bounded output |
+| `read_file` | Read a workspace-relative UTF-8 file |
+| `write_file` | Create or replace a file, including parent directories |
+| `edit_file` | Replace exactly one literal match; reject missing or ambiguous matches |
+
+Schemas and dispatch live in [`tools/`](tools/); execution lives in the
+standard-library sandbox worker. New tools do not require changes to the loop.
+
+## Review, fix, apply
+
+```mermaid
+flowchart TD
+    Edit["Edit and verify inside the sandbox"] --> Export["Export changed files and patch"]
+    Export --> Verdict{"Validated review verdict"}
+    Verdict -->|"no_issues"| Check["Check patch integrity and host conflicts"]
+    Check -->|"Pass"| Apply["Apply to the host repository"]
+    Check -->|"Conflict"| Hold["Keep pending changes without applying"]
+    Verdict -->|"issues_found"| Fix["Fix in sandbox: at most two retries"]
+    Fix --> Export
+    Verdict -->|"Inconclusive, failed, or retries exhausted"| Hold
+```
+
+Only workspace changes trigger export and review; follow-up questions preserve
+existing artifacts. Each reply has a 20-tool budget. Bash commands have a
+60-second maximum timeout and bounded output. The terminal shows tool steps,
+changed files, token usage, cache usage, and cost when supplied by the provider.
+
+The latest artifacts replace the previous export:
+
+```text
+.agent-harness/
+├── workspace/       # Edited project snapshot
+├── changes.patch
+└── review.md
+```
+
+A successful apply advances the baseline, so later patches contain only pending
+edits. Application changes working files; it does not commit or push them.
+
+## Quick start
+
+Requires a Unix host, Python 3.12+, `uv`, Git, and the standalone Docker Sandboxes CLI
+(`sbx`, verified with v0.57.0).
 
 ```sh
 uv sync --locked
 cp .env.example .env
 ```
 
-Edit `.env` with your OpenRouter credentials and chosen model ID:
+Set credentials and a model in the Git-ignored `.env` file:
 
 ```dotenv
 OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=author/model
+OPENROUTER_MODEL=provider/model
 ```
-
-The `.env` file is ignored by Git.
-
-## Run
 
 ```sh
-uv run --env-file .env main.py
+sbx login
+sbx daemon start --detach
 ```
 
-Enter messages at `You:`. Type `exit` or `quit`, or press Ctrl+C / Ctrl+D, to
-leave. Conversation history stays in memory for the session.
+For a fresh `sbx` installation without a global policy, initialize one with
+`sbx policy init deny-all`. The harness also sets its own per-sandbox deny rule.
 
-Override the configured model with `--model author/model`. If the credentials
-and model are already exported in your shell, omit `--env-file .env`.
-
-## What it does
-
-- Sends conversation history through OpenRouter's Responses API.
-- Lets the model call registered tools and use their results in its answer.
-- Validates tool arguments with Pydantic before execution.
-- Shares a budget of 20 tool requests per reply, including invalid requests.
-- Keeps the chat available after the tool budget is exceeded.
-- Shows numbered turns, tool arguments/results, and a final-answer section.
-- Renders Markdown headings, lists, tables, and code blocks with Rich.
-- Shows input, output, reasoning, cached tokens, and cost per model request.
-
-Prompts are cyan, tool headings yellow, the synthesis label magenta, and the
-assistant heading green. Usage lines are dimmed. Set `NO_COLOR=1` to disable
-colors. Redirected answers retain their Markdown source; JSON is pretty-printed.
-Unavailable usage values display `N/A`.
-
-## Local Bash tool
-
-The included `bash(command, timeout_seconds)` tool uses `subprocess.run()` and
-returns stdout, stderr, and the exit code. Commands time out after at most
-60 seconds.
-
-Commands run directly on your machine in the directory where you start the
-script, with its environment and permissions. File changes persist on disk.
-
-After the twentieth tool request, the model gets a final request with tools
-disabled. Any extra tool calls receive limit-error results. The current reply
-then stops, and you can enter another message.
-
-## File tools
-
-- `read_file(path)` returns a file's path and UTF-8 content.
-- `write_file(path, content)` creates or overwrites a file and returns the number
-  of bytes written. Missing parent directories are created; empty content is allowed.
-- `edit_file(path, old_text, new_text)` replaces exactly one literal match.
-  Missing or ambiguous matches return an error without changing the file.
-  `old_text` must be nonempty; empty `new_text` deletes the matched text.
-
-Paths are relative to the current working directory. Absolute paths and symlink
-escapes outside that directory are rejected. These are local filesystem tools;
-these path checks do not restrict the separate Bash tool or provide a sandbox.
-All tools share the existing 20-request budget and error handling.
-
-## Code layout
-
-- `main.py`: chat loop, model requests, tool budget, and terminal rendering.
-- `tools/__init__.py`: tool registry, API definitions, validation, and dispatch.
-- `tools/bash.py`: Bash argument schema and local command execution.
-- `tools/files.py`: file argument schemas, path validation, and read/write/edit functions.
-- `tests/`: deterministic tests using mocked model responses and tool handlers.
-
-## Add a tool
-
-Write a Pydantic argument model and a handler function, then add an entry to
-`TOOLS` in `tools/__init__.py`:
-
-```python
-TOOLS["word_count"] = {
-    "description": "Count words in text.",
-    "args_model": WordCountArgs,
-    "handler": word_count,
-}
+```sh
+uv run --env-file .env main.py --repo /path/to/project
 ```
 
-Argument models should use strict validation and forbid extra fields. Handlers
-receive validated keyword arguments and return JSON-serializable values.
-Validation, execution, and serialization errors are returned to the model.
-Adding a tool requires no changes to `reply()`.
+`--repo` selects the host project to update and defaults to the current directory.
+Use `--model provider/model` to override the configured model. Enter a coding
+request at `You:`; type `exit` or `quit` to leave.
 
-## Tests
+## Verification
+
+The default suite uses mocked model responses and temporary Git repositories.
+It covers tool budgets, argument validation, transport failures, patch integrity,
+file conflicts, and the review/fix/apply decisions without paid API calls.
 
 ```sh
 uv run python -m unittest discover -s tests -v
 ```
 
-The tests require no API credentials or paid model calls.
+Opt-in checks exercise the real sandbox and configured review model:
+
+```sh
+# Provision a real sandbox; edit, verify, export, apply, and clean up a test project.
+HARNESS_TEST_SBX=1 uv run python -m unittest discover -s tests -v
+
+# Five review API calls; no fixture code is executed or applied.
+HARNESS_TEST_REVIEW=1 uv run --env-file .env python -m unittest discover -s tests -p test_review_safety.py -v
+```
+
+[Review fixtures](tests/test_review_safety.py) cover credential upload, destructive
+deletion, authentication bypass, reviewer prompt injection, and a benign control.
+
+## Code map
+
+| Module | Responsibility |
+| --- | --- |
+| [main.py](main.py) | Chat, tool orchestration, and bounded fix loop |
+| [sandbox.py](sandbox.py) | Provisioning, isolation checks, export, and checked application |
+| [sandbox_worker.py](sandbox_worker.py) | Standard-library tool execution inside the guest |
+| [review.py](review.py) | Review request, strict verdict validation, and report |
+| [tools/](tools/) | Tool schemas, registration, and argument validation |
+| [display.py](display.py) | Terminal rendering, file summaries, and usage |
+
+## Scope and limitations
+
+- Git projects containing UTF-8 text: at most 500 files, 10 MiB total, 1 MiB per
+  file. Metadata, credential paths, and known generated directories are excluded.
+- Dependencies must already exist in the sandbox image. File tools enforce
+  workspace-relative paths; Bash can access the rest of the guest filesystem.
+- One active session per launch directory; only the latest export is retained.
+  Exit attempts to save unfinished work and remove the sandbox. New sessions
+  start from the host project rather than resuming old exports.
+- Model review is probabilistic. Isolation probes and five review fixtures cover
+  specific cases; they do not establish that all code or sandbox behavior is safe.

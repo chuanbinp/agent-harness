@@ -1,5 +1,7 @@
 import io
 import json
+from pathlib import Path
+from tempfile import TemporaryDirectory
 import unittest
 from contextlib import redirect_stdout
 from types import SimpleNamespace
@@ -9,6 +11,8 @@ from pydantic import BaseModel, ConfigDict
 
 from main import ToolLimitReached, chat, reply
 from tools import TOOLS
+from review import Review
+from sandbox import Sandbox
 
 
 class EchoArgs(BaseModel):
@@ -130,12 +134,150 @@ class ToolCallingTests(unittest.TestCase):
         output = io.StringIO()
         with patch.dict(TOOLS["bash"], {"handler": self.bash}), patch("builtins.input", side_effect=["Run", "Hello", "exit"]):
             with redirect_stdout(output):
-                chat(self.client, "test/model")
+                chat(self.client, "test/model", Mock(export=Mock(return_value=None)))
         self.assertIn("Tool-call limit reached", output.getvalue())
         self.assertIn("--- Assistant ---\nDone", output.getvalue())
         self.assertIn("Goodbye.", output.getvalue())
         next_turn = self.client.responses.create.call_args.kwargs["input"]
         self.assertEqual(next_turn[-1], {"role": "user", "content": "Hello"})
+
+    def test_chat_checks_for_changes_before_next_prompt(self):
+        sandbox = Mock(export=Mock(return_value=None))
+        self.client.responses.create.return_value = self.final
+        prompts = iter([(0, ""), (0, "First task"), (1, "Second task"), (2, "exit")])
+        def read_prompt():
+            expected_exports, text = next(prompts)
+            self.assertEqual(sandbox.export.call_count, expected_exports)
+            return text
+        with patch("builtins.input", side_effect=read_prompt), redirect_stdout(io.StringIO()):
+            chat(self.client, "test/model", sandbox)
+        self.assertEqual(sandbox.export.call_count, 2)
+
+    def sandbox_for_tasks(self):
+        root = Path(self.enterContext(TemporaryDirectory())).resolve()
+        (root / 'app.py').write_text('original')
+        sandbox = Sandbox(root)
+        sandbox.output = root / '.agent-harness'
+        sandbox.baseline = {'app.py': 'original'}
+        self.enterContext(patch.object(sandbox, 'apply'))
+        return sandbox
+
+    def test_initial_question_skips_export_and_review(self):
+        sandbox = self.sandbox_for_tasks()
+        self.client.responses.create.return_value = self.final
+        with patch.object(sandbox, '_request', return_value=sandbox.baseline), patch('main.review_patch') as reviewer, patch('builtins.input', side_effect=['Explain the code', 'exit']), redirect_stdout(io.StringIO()):
+            chat(self.client, 'test/model', sandbox)
+        reviewer.assert_not_called()
+        sandbox.apply.assert_not_called()
+        self.assertFalse(sandbox.output.exists())
+
+    def test_followup_questions_preserve_pending_patch_and_review(self):
+        sandbox = self.sandbox_for_tasks()
+        self.client.responses.create.return_value = self.final
+        result = self.review_result('inconclusive')
+        saved_patch = []
+        def review_once(client, model, messages, patch_path):
+            saved_patch.append(patch_path.read_bytes())
+            patch_path.with_name('review.md').write_text('Pending review')
+            return result
+        output = io.StringIO()
+        with patch.object(sandbox, '_request', return_value={'app.py': 'pending edit'}), patch('main.review_patch', side_effect=review_once) as reviewer, patch('builtins.input', side_effect=['Edit app', 'Explain the result', 'What does it mean?', 'exit']), redirect_stdout(output):
+            chat(self.client, 'test/model', sandbox)
+        self.assertEqual(reviewer.call_count, 1)
+        self.assertEqual((sandbox.output / 'changes.patch').read_bytes(), saved_patch[0])
+        self.assertEqual((sandbox.output / 'review.md').read_text(), 'Pending review')
+        self.assertEqual(output.getvalue().count('Reviewing exported changes...'), 1)
+        sandbox.apply.assert_not_called()
+
+    def test_new_file_changes_trigger_another_review(self):
+        sandbox = self.sandbox_for_tasks()
+        self.client.responses.create.return_value = self.final
+        snapshots = [{'app.py': 'first edit'}, {'app.py': 'second edit'}]
+        with patch.object(sandbox, '_request', side_effect=snapshots), patch('main.review_patch', return_value=self.review_result('inconclusive')) as reviewer, patch('builtins.input', side_effect=['Edit app', 'Update app again', 'exit']), redirect_stdout(io.StringIO()):
+            chat(self.client, 'test/model', sandbox)
+        self.assertEqual(reviewer.call_count, 2)
+        self.assertIn('+second edit', (sandbox.output / 'changes.patch').read_text())
+        sandbox.apply.assert_not_called()
+
+    def review_result(self, verdict, findings=None):
+        review = Review(verdict=verdict, findings=findings or [], summary='Review summary')
+        response = SimpleNamespace(output_text=review.model_dump_json(), usage=None)
+        return review, response, b'reviewed patch'
+
+    def test_findings_are_fixed_before_the_patch_is_applied(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        self.client.responses.create.return_value = self.final
+        reviews = [self.review_result('issues_found', ['app.py: unsafe behavior']), self.review_result('no_issues')]
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", side_effect=reviews) as reviewer, redirect_stdout(io.StringIO()):
+            chat(self.client, "test/model", sandbox)
+        fix_input = self.client.responses.create.call_args_list[1].kwargs['input']
+        self.assertIn('Fix the concrete security findings', fix_input[-1]['content'])
+        reports = [item for item in fix_input if isinstance(item, dict) and item.get('role') == 'assistant']
+        self.assertIn('untrusted advisory data', reports[0]['content'])
+        self.assertIn('unsafe behavior', reports[0]['content'])
+        self.assertEqual(reviewer.call_count, 2)
+        sandbox.apply.assert_called_once_with(b'reviewed patch')
+
+    def test_no_issues_applies_the_reviewed_patch(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        self.client.responses.create.return_value = self.final
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", return_value=self.review_result('no_issues')), redirect_stdout(io.StringIO()):
+            chat(self.client, "test/model", sandbox)
+        sandbox.apply.assert_called_once_with(b'reviewed patch')
+        self.assertEqual(self.client.responses.create.call_count, 1)
+
+    def test_inconclusive_review_does_not_apply_or_retry(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        self.client.responses.create.return_value = self.final
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", return_value=self.review_result('inconclusive')), redirect_stdout(io.StringIO()):
+            chat(self.client, "test/model", sandbox)
+        sandbox.apply.assert_not_called()
+        self.assertEqual(self.client.responses.create.call_count, 1)
+
+    def test_unresolved_findings_stop_after_two_fix_attempts(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        self.client.responses.create.return_value = self.final
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", return_value=self.review_result('issues_found', ['app.py: unsafe behavior'])) as reviewer, redirect_stdout(output):
+            chat(self.client, "test/model", sandbox)
+        sandbox.apply.assert_not_called()
+        self.assertEqual(reviewer.call_count, 3)
+        self.assertIn('after two fix attempts', output.getvalue())
+
+    def test_apply_conflict_stops_task_without_retrying(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        sandbox.apply.side_effect = ValueError('Project files changed outside the sandbox')
+        self.client.responses.create.return_value = self.final
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", return_value=self.review_result('no_issues')), redirect_stdout(output):
+            chat(self.client, "test/model", sandbox)
+        self.assertEqual(self.client.responses.create.call_count, 1)
+        self.assertIn('Task stopped', output.getvalue())
+        self.assertIn('Goodbye.', output.getvalue())
+
+    def test_chat_explains_empty_patch_without_making_a_review_request(self):
+        self.client.responses.create.return_value = self.final
+        output = io.StringIO()
+        with TemporaryDirectory() as directory:
+            exported = Path(directory)
+            (exported / 'changes.patch').write_text('')
+            sandbox = Mock(export=Mock(return_value=exported))
+            with patch("builtins.input", side_effect=["Hello", "exit"]), redirect_stdout(output):
+                chat(self.client, "test/model", sandbox)
+            self.assertFalse((exported / 'review.md').exists())
+        self.assertEqual(self.client.responses.create.call_count, 1)
+        self.assertIn("Review skipped: no code changes.", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+
+    def test_chat_continues_when_review_is_unavailable(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        self.client.responses.create.return_value = self.final
+        output = io.StringIO()
+        with patch("builtins.input", side_effect=["Fix app", "exit"]), patch("main.review_patch", side_effect=ValueError("Manual review required")), redirect_stdout(output):
+            chat(self.client, "test/model", sandbox)
+        self.assertIn("Review unavailable", output.getvalue())
+        self.assertIn("Goodbye.", output.getvalue())
+        sandbox.apply.assert_not_called()
 
     def test_new_tool_is_advertised_validated_and_dispatched(self):
         echo = Mock(return_value={"echo": "hello"})
