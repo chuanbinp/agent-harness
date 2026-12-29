@@ -2,7 +2,10 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import socket
 import unittest
+import urllib.request
+import urllib.parse
 from tempfile import TemporaryDirectory
 from unittest.mock import patch
 
@@ -13,13 +16,11 @@ from tools import TOOLS, bind_tools, execute_tool
 
 class SandboxTests(unittest.TestCase):
     def test_uninitialized_tools_do_not_fall_back_to_host(self):
-        from tools import TOOLS
         with patch.dict(TOOLS['bash'], {'handler': None}):
             result = json.loads(execute_tool('bash', '{"command":"echo hello","timeout_seconds":5}'))
         self.assertIn('error', result)
 
     def test_fatal_transport_errors_propagate(self):
-        from tools import TOOLS
         def fail(**args):
             raise SandboxError('Connection lost')
         with patch.dict(TOOLS['bash'], {'handler': fail}):
@@ -35,6 +36,30 @@ class SandboxTests(unittest.TestCase):
         self.assertEqual(cli.call_args.args[0], 'exec')
         self.assertEqual(json.loads(cli.call_args.kwargs['stdin'])['arguments']['command'], 'echo "$(secret)"')
 
+    def test_malformed_worker_responses_disable_the_sandbox(self):
+        responses = (
+            'not JSON', '[]', '{"ok":1}', '{"ok":true}',
+            '{"ok":false}', '{"ok":false,"error":null}',
+        )
+        for response in responses:
+            with self.subTest(response=response):
+                box = Sandbox('.')
+                box.ready = True
+                with patch.object(box, '_cli', return_value=response) as cli:
+                    with self.assertRaisesRegex(SandboxError, 'transport failed'):
+                        box.call('read_file', path='app.py')
+                    self.assertFalse(box.ready)
+                    with self.assertRaisesRegex(SandboxError, 'not ready'):
+                        box.call('read_file', path='app.py')
+                    cli.assert_called_once()
+
+    def test_worker_errors_keep_the_sandbox_available(self):
+        box = Sandbox('.')
+        box.ready = True
+        with patch.object(box, '_cli', return_value='{"ok":false,"error":"File missing"}'):
+            self.assertEqual(box.call('read_file', path='app.py'), {'error': 'File missing'})
+        self.assertTrue(box.ready)
+
     def test_registry_passes_validated_arguments_to_sandbox(self):
         box = Sandbox('.')
         box.ready = True
@@ -45,12 +70,86 @@ class SandboxTests(unittest.TestCase):
             self.assertEqual(result, {"content": "hello"})
             self.assertEqual(json.loads(cli.call_args.kwargs['stdin'])['arguments'], {"path": "app.py"})
 
+    def test_first_run_builds_browser_image(self):
+        box = Sandbox('.')
+        digest = 'sha256:' + 'a' * 64
+        with (
+            patch('sandbox.IMAGE_FILE') as image_file,
+            patch('sandbox.subprocess.run') as build,
+        ):
+            image_file.read_text.side_effect = [FileNotFoundError, digest]
+            build.return_value.returncode = 0
+            self.assertTrue(box._browser_image().endswith('@' + digest))
+        build.assert_called_once()
+        self.assertTrue(build.call_args.args[0][0].endswith('/browser/build.sh'))
+        self.assertNotIn('OPENROUTER_API_KEY', build.call_args.kwargs['env'])
+
+    def test_saved_browser_image_skips_build(self):
+        box = Sandbox('.')
+        with patch('sandbox.IMAGE_FILE') as image_file, patch('sandbox.subprocess.run') as build:
+            image_file.read_text.return_value = 'sha256:' + 'a' * 64
+            box._browser_image()
+        build.assert_not_called()
+
+    def test_failed_build_stops_before_sandbox_creation(self):
+        box = Sandbox('.')
+        with (
+            patch('sandbox.IMAGE_FILE') as image_file,
+            patch('sandbox.subprocess.run') as build,
+            patch.object(box, '_cli') as cli,
+        ):
+            image_file.read_text.side_effect = FileNotFoundError
+            build.return_value.returncode = 1
+            with self.assertRaisesRegex(SandboxError, 'Browser image build failed'):
+                box.__enter__()
+        cli.assert_not_called()
+
     def test_preflight_failure_cleans_up(self):
         box = Sandbox('.')
-        with patch('sandbox.project_snapshot', return_value={}), patch.object(box, '_cli'), patch.object(box, '_verify', side_effect=SandboxError('Policy failed')), patch.object(box, 'close') as close:
+        with patch('sandbox.IMAGE_FILE') as image_file, patch('sandbox.project_snapshot', return_value={}), patch.object(box, '_cli'), patch.object(box, '_verify', side_effect=SandboxError('Policy failed')), patch.object(box, 'close') as close:
+            image_file.read_text.return_value = 'sha256:' + 'a' * 64
             with self.assertRaises(SandboxError):
                 box.__enter__()
         close.assert_called_once()
+
+    def test_network_changes_are_scoped_to_the_sandbox(self):
+        box = Sandbox('.')
+        with patch.object(box, '_cli') as cli:
+            box._configure_network()
+        commands = [call.args for call in cli.call_args_list]
+        for command in commands:
+            self.assertIn('--sandbox', command)
+            self.assertIn(box.name, command)
+        self.assertIn('**:80,**:443', commands[1])
+
+    def test_browser_rejects_private_network_access(self):
+        box = Sandbox('.')
+        with patch.object(box, '_cli', return_value='{"allowed":true}') as cli:
+            with self.assertRaisesRegex(SandboxError, 'Network denial'):
+                box._verify_private_network()
+        self.assertFalse(any(call.args[0] == 'exec' for call in cli.call_args_list))
+
+    def test_dashboard_uses_a_localhost_port_and_detached_sandbox(self):
+        box = Sandbox('.')
+        port = {'host_ip': '127.0.0.1', 'host_port': 49152, 'sandbox_port': 4849, 'protocol': 'tcp4'}
+        with (
+            patch.object(box, '_cli', side_effect=['', '', '', '', json.dumps([port])]) as cli,
+            patch('sandbox.urllib.request.build_opener') as opener,
+        ):
+            opener.return_value.open.return_value.__enter__.return_value.status = 200
+            box._start_browser()
+        self.assertEqual(box.dashboard_url, 'http://127.0.0.1:49152')
+        self.assertEqual(cli.call_args_list[0].args, ('exec', box.name, 'agent-browser', 'open', 'about:blank'))
+        self.assertEqual(cli.call_args_list[1].args, ('run', '--name', box.name, '--detach'))
+        self.assertEqual(cli.call_args_list[-1].args, ('port', 'publish', box.name, '4849', '--json'))
+
+    def test_dashboard_rejects_nonlocal_bindings(self):
+        box = Sandbox('.')
+        port = {'host_ip': '0.0.0.0', 'host_port': 49152, 'sandbox_port': 4849, 'protocol': 'tcp4'}
+        with patch.object(box, '_cli', side_effect=['', '', '', '', json.dumps([port])]):
+            with self.assertRaisesRegex(SandboxError, 'only to localhost'):
+                box._start_browser()
+        self.assertIsNone(box.dashboard_url)
 
     def test_failed_export_does_not_write_host_files(self):
         with TemporaryDirectory() as directory:
@@ -207,6 +306,38 @@ class RealSandboxTest(unittest.TestCase):
 
             with box, patch.dict(TOOLS, {name: tool.copy() for name, tool in TOOLS.items()}):
                 bind_tools(box)
+                opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+                with opener.open(box.dashboard_url, timeout=5) as page:
+                    self.assertEqual(page.status, 200)
+                    self.assertIn(b'<html', page.read(1024 * 1024).lower())
+                help_result = call('browser_help', command='')
+                self.assertEqual(help_result['exit_code'], 0, help_result)
+                self.assertIn('snapshot', help_result['stdout'])
+                browser = call('browser_execute', args=['open', 'data:text/html,<h1>Browser ready</h1>'], timeout_seconds=20)
+                self.assertEqual(browser['exit_code'], 0, browser)
+                snapshot = call('browser_execute', args=['snapshot'], timeout_seconds=20)
+                self.assertIn('Browser ready', snapshot['stdout'])
+                public = call('browser_execute', args=['open', 'https://example.com'], timeout_seconds=30)
+                self.assertEqual(public['exit_code'], 0, public)
+                request = urllib.request.Request(
+                    box.dashboard_url + '/api/sessions', headers={'Referer': box.dashboard_url + '/'},
+                )
+                with opener.open(request, timeout=5) as page:
+                    sessions = json.load(page)
+                self.assertTrue(sessions)
+                # The viewport stream uses the same forwarded origin and port.
+                address = urllib.parse.urlsplit(box.dashboard_url)
+                with socket.create_connection((address.hostname, address.port), timeout=5) as connection:
+                    handshake = (
+                        f"GET /api/session/{sessions[0]['port']}/stream HTTP/1.1\r\n"
+                        f"Host: {address.netloc}\r\nOrigin: {box.dashboard_url}\r\n"
+                        "Upgrade: websocket\r\nConnection: Upgrade\r\n"
+                        "Sec-WebSocket-Key: dGhlIHNhbXBsZSBub25jZQ==\r\n"
+                        "Sec-WebSocket-Version: 13\r\n\r\n"
+                    )
+                    connection.sendall(handshake.encode())
+                    with connection.makefile('rb') as stream:
+                        self.assertIn(b'101', stream.readline())
                 self.assertIn('a - b', call('read_file', path='app.py')['content'])
                 self.assertEqual(call('bash', command='python3 -m unittest -q', timeout_seconds=5)['exit_code'], 1)
                 call('edit_file', path='app.py', old_text='a - b', new_text='a + b')

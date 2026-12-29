@@ -1,0 +1,130 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="1536" height="1048" viewBox="0 0 1536 1048" role="img" aria-labelledby="title description">
+  <title id="title">Sandboxed search and browsing: execution, credentials, and observation</title>
+  <desc id="description">The host validates tool calls and controls patch application. A Linux sandbox runs web search, browser automation, and file tools. Tavily credentials are inserted by a host proxy and never enter Linux. A localhost-only dashboard exposes browser frames and controls through a relay, while private network destinations are blocked. Startup probes and security review protect the execution and application boundaries.</desc>
+  <defs>
+    <marker id="blue" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#58a6cf"/></marker>
+    <marker id="gold" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#d5ac65"/></marker>
+    <marker id="green" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#63c698"/></marker>
+    <marker id="red" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse"><path d="M0 0L10 5L0 10Z" fill="#cf8088"/></marker>
+    <style>
+      text { font-family: -apple-system, BlinkMacSystemFont, 'Segoe UI', Arial, sans-serif; }
+      .heading { fill: #e3eaf2; font-size: 24px; font-weight: 600; }
+      .boundary { fill: none; stroke: #303b47; stroke-width: 1.5; }
+      .region { fill: #dce5ee; font-size: 17px; font-weight: 600; }
+      .muted { fill: #94a3b4; font-size: 13px; }
+      .node { fill: #161e28; stroke: #40566c; stroke-width: 1.5; }
+      .guest { fill: #13252a; stroke: #388e97; }
+      .secret { fill: #272217; stroke: #8c7147; }
+      .viewer { fill: #14251f; stroke: #437e65; }
+      .blocked { fill: #281c23; stroke: #8d5663; }
+      .label { fill: #e3eaf2; font-size: 18px; font-weight: 600; text-anchor: middle; }
+      .sub { fill: #a5b3c3; font-size: 14px; text-anchor: middle; }
+      .edge { fill: none; stroke: #58a6cf; stroke-width: 1.6; marker-end: url(#blue); }
+      .both { marker-start: url(#blue); }
+      .auth { stroke: #d5ac65; marker-end: url(#gold); }
+      .auth.both { marker-start: url(#gold); }
+      .observe { stroke: #63c698; marker-end: url(#green); }
+      .observe.both { marker-start: url(#green); }
+      .stream { stroke-dasharray: 5 4; }
+      .deny { stroke: #cf8088; stroke-dasharray: 5 4; marker-end: url(#red); }
+      .edge-label { fill: #b8c9da; font-size: 13px; text-anchor: middle; paint-order: stroke; stroke: #0d1117; stroke-width: 7px; stroke-linejoin: round; }
+      .card-title { fill: #dce5ee; font-size: 16px; font-weight: 600; }
+      .note { fill: #94a3b4; font-size: 14px; }
+    </style>
+  </defs>
+  <rect width="1536" height="1048" rx="16" fill="#0d1117"/>
+  <text class="heading" x="32" y="38">Search and browse with explicit trust boundaries</text>
+  <rect class="boundary" x="32" y="112" width="344" height="712" rx="12"/>
+  <text class="region" x="56" y="143">HOST</text>
+  <text class="muted" x="56" y="164">Orchestration, credentials, and final files</text>
+  <rect class="boundary" x="408" y="112" width="704" height="712" rx="12"/>
+  <text class="region" x="432" y="143">LINUX SANDBOX</text>
+  <text class="muted" x="432" y="164">No host mounts · 2 CPUs / 2 GiB RAM · pinned image</text>
+  <rect class="boundary" x="1144" y="112" width="360" height="712" rx="12"/>
+  <text class="region" x="1168" y="143">NETWORK DESTINATIONS</text>
+  <text class="muted" x="1168" y="164">Public HTTPS allowed · private ranges denied</text>
+  <path class="edge both" d="M352 224H440"/>
+  <text class="edge-label" x="396" y="213">JSON</text>
+  <path class="edge" d="M760 272V306H580V336"/>
+  <path class="edge" d="M760 306H940V336"/>
+  <path class="edge" d="M760 306V488H940V508"/>
+  <circle cx="760" cy="306" r="3" fill="#58a6cf"/>
+  <path class="edge auth" d="M440 380H392V396H352"/>
+  <text class="edge-label" x="396" y="366">Placeholder</text>
+  <path class="edge" d="M352 430H392V408H440"/>
+  <text class="edge-label" x="396" y="449">JSON results</text>
+  <path class="edge auth" d="M56 396H16V80H1520V224H1472"/>
+  <text class="edge-label" x="888" y="69">Real key added on host · api.tavily.com only</text>
+  <path class="edge both" d="M1080 396H1176"/>
+  <text class="edge-label" x="1128" y="384">HTTPS</text>
+  <path class="edge deny" d="M1080 418H1132V708H1176"/>
+  <text class="edge-label" x="1206" y="636">Blocked by network policy</text>
+  <path class="edge observe both" d="M352 708H440"/>
+  <text class="edge-label" x="396" y="694">HTTP + WS</text>
+  <path class="edge observe both stream" d="M1040 456V480H1096V620H1000V652"/>
+  <text class="edge-label" x="966" y="613">Frames + browser controls</text>
+  <path class="edge" d="M800 550H352"/>
+  <text class="edge-label" x="572" y="538">Validated patch export</text>
+  <rect class="node" x="56" y="176" width="296" height="96" rx="9"/>
+  <text class="label" x="204" y="208">Python agent loop</text>
+  <text class="sub" x="204" y="235">OpenAI SDK · OpenRouter</text>
+  <text class="sub" x="204" y="257">Pydantic arguments · tool budget</text>
+  <rect class="node" x="440" y="176" width="640" height="96" rx="9"/>
+  <text class="label" x="760" y="208">Python worker</text>
+  <text class="sub" x="760" y="235">Tools execute in Linux; bounded results return to the agent</text>
+  <rect class="node secret" x="56" y="336" width="296" height="120" rx="9"/>
+  <text class="label" x="204" y="368">Host credential proxy</text>
+  <text class="sub" x="204" y="395">Real Tavily key stays here</text>
+  <text class="sub" x="204" y="417">Substitute Authorization only</text>
+  <rect class="node guest" x="440" y="336" width="280" height="88" rx="9"/>
+  <text class="label" x="580" y="368">web_search</text>
+  <text class="sub" x="580" y="395">Up to 10 titles, URLs, snippets</text>
+  <rect class="node guest" x="800" y="336" width="280" height="120" rx="9"/>
+  <text class="label" x="940" y="368">agent-browser + Chromium</text>
+  <text class="sub" x="940" y="395">browser_help · browser_execute</text>
+  <text class="sub" x="940" y="417">Persistent browser session</text>
+  <rect class="node" x="1176" y="176" width="296" height="96" rx="9"/>
+  <text class="label" x="1324" y="208">Tavily Search API</text>
+  <text class="sub" x="1324" y="235">Receives authenticated HTTPS</text>
+  <text class="sub" x="1324" y="257">Returns ranked sources</text>
+  <rect class="node" x="1176" y="336" width="296" height="120" rx="9"/>
+  <text class="label" x="1324" y="368">Target websites</text>
+  <text class="sub" x="1324" y="395">Opened in sandboxed Chromium</text>
+  <text class="sub" x="1324" y="417">Page content stays untrusted</text>
+  <rect class="node guest" x="800" y="508" width="280" height="88" rx="9"/>
+  <text class="label" x="940" y="540">Copied project workspace</text>
+  <text class="sub" x="940" y="567">File tools + Bash</text>
+  <rect class="node" x="56" y="492" width="296" height="112" rx="9"/>
+  <text class="label" x="204" y="524">Review + apply gate</text>
+  <text class="sub" x="204" y="551">Security review + Git checks</text>
+  <text class="sub" x="204" y="573">Apply approved bytes to repo</text>
+  <rect class="node viewer" x="56" y="652" width="296" height="112" rx="9"/>
+  <text class="label" x="204" y="684">Your browser on Mac</text>
+  <text class="sub" x="204" y="711">127.0.0.1:&lt;free port&gt;</text>
+  <text class="sub" x="204" y="733">View and control the dashboard</text>
+  <rect class="node viewer" x="440" y="652" width="640" height="112" rx="9"/>
+  <text class="label" x="760" y="684">Dashboard + TCP relay</text>
+  <text class="sub" x="760" y="711">socat 0.0.0.0:4849 → dashboard 127.0.0.1:4848</text>
+  <text class="sub" x="760" y="733">Page, session metadata, and viewport stream share one host port</text>
+  <rect class="node blocked" x="1176" y="652" width="296" height="112" rx="9"/>
+  <text class="label" x="1324" y="684">Private destinations</text>
+  <text class="sub" x="1324" y="711">LAN · host services · metadata</text>
+  <text class="sub" x="1324" y="733">Explicit denies + live probes</text>
+  <rect class="node" x="32" y="856" width="344" height="120" rx="9"/>
+  <text class="card-title" x="50" y="887">01 / Search first, browse selectively</text>
+  <text class="note" x="50" y="917">API search finds sources; the agent</text>
+  <text class="note" x="50" y="940">chooses which pages need a browser.</text>
+  <rect class="node" x="408" y="856" width="344" height="120" rx="9"/>
+  <text class="card-title" x="426" y="887">02 / Keep credentials outside Linux</text>
+  <text class="note" x="426" y="917">The sandbox sends a placeholder.</text>
+  <text class="note" x="426" y="940">Only the host proxy handles the key.</text>
+  <rect class="node" x="784" y="856" width="344" height="120" rx="9"/>
+  <text class="card-title" x="802" y="887">03 / Verify before enabling tools</text>
+  <text class="note" x="802" y="917">Host-file and connection probes</text>
+  <text class="note" x="802" y="940">must match network-policy deny logs.</text>
+  <rect class="node" x="1160" y="856" width="344" height="120" rx="9"/>
+  <text class="card-title" x="1178" y="887">04 / Gate host changes</text>
+  <text class="note" x="1178" y="917">Review + exact patch and Git checks.</text>
+  <text class="note" x="1178" y="940">Content notes remain non-blocking.</text>
+  <text class="note" x="32" y="1016">Search and pages are untrusted inputs. No website threat filter. Normal exit removes the sandbox, browser state, and forwarding.</text>
+</svg>

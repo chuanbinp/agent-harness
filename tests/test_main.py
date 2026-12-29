@@ -9,7 +9,7 @@ from unittest.mock import Mock, patch
 
 from pydantic import BaseModel, ConfigDict
 
-from main import ToolLimitReached, chat, reply
+from main import TOOL_LIMIT, ToolLimitReached, chat, reply, run_task
 from tools import TOOLS
 from review import Review
 from sandbox import Sandbox
@@ -71,36 +71,36 @@ class ToolCallingTests(unittest.TestCase):
         result = self.client.responses.create.call_args.kwargs["input"][-1]
         self.assertEqual(json.loads(result["output"])["exit_code"], 1)
 
-    def test_twenty_calls_allow_a_final_answer(self):
-        turns = [self.tool_response(1, f"turn-{index}") for index in range(20)]
+    def test_tool_budget_allows_a_final_answer(self):
+        turns = [self.tool_response(1, f"turn-{index}") for index in range(TOOL_LIMIT)]
         self.client.responses.create.side_effect = [*turns, self.final]
         self.bash.return_value = {"exit_code": 0}
         self.assertIs(self.run_reply([]), self.final)
-        self.assertEqual(self.bash.call_count, 20)
-        self.assertEqual(self.client.responses.create.call_count, 21)
+        self.assertEqual(self.bash.call_count, TOOL_LIMIT)
+        self.assertEqual(self.client.responses.create.call_count, TOOL_LIMIT + 1)
         self.assertEqual(self.client.responses.create.call_args.kwargs["tool_choice"], "none")
 
     def test_excess_calls_receive_results_without_execution(self):
-        self.client.responses.create.return_value = self.tool_response(22, "batch")
+        self.client.responses.create.return_value = self.tool_response(TOOL_LIMIT + 2, "batch")
         self.bash.return_value = {"exit_code": 0}
         messages = []
         with self.assertRaises(ToolLimitReached):
             self.run_reply(messages)
-        self.assertEqual(self.bash.call_count, 20)
+        self.assertEqual(self.bash.call_count, TOOL_LIMIT)
         results = [item for item in messages if isinstance(item, dict)
                    and item.get("type") == "function_call_output"]
-        self.assertEqual([item["call_id"] for item in results], [f"batch-{index}" for index in range(22)])
+        self.assertEqual([item["call_id"] for item in results], [f"batch-{index}" for index in range(TOOL_LIMIT + 2)])
         self.assertIn("limit", json.loads(results[-1]["output"])["error"])
 
     def test_model_cannot_execute_more_tools_after_budget(self):
         self.client.responses.create.side_effect = [
-            self.tool_response(20, "batch"), self.tool_response(1, "extra"),
+            self.tool_response(TOOL_LIMIT, "batch"), self.tool_response(1, "extra"),
         ]
         self.bash.return_value = {"exit_code": 0}
         messages = []
         with self.assertRaises(ToolLimitReached):
             self.run_reply(messages)
-        self.assertEqual(self.bash.call_count, 20)
+        self.assertEqual(self.bash.call_count, TOOL_LIMIT)
         self.assertEqual(messages[-1]["call_id"], "extra-0")
         self.assertIn("limit", json.loads(messages[-1]["output"])["error"])
 
@@ -122,14 +122,14 @@ class ToolCallingTests(unittest.TestCase):
     def test_invalid_requests_also_consume_budget(self):
         self.call.arguments = "{"
         self.client.responses.create.side_effect = [
-            self.tool_response(20, "invalid"), self.final,
+            self.tool_response(TOOL_LIMIT, "invalid"), self.final,
         ]
         self.assertIs(self.run_reply([]), self.final)
         self.bash.assert_not_called()
         self.assertEqual(self.client.responses.create.call_args.kwargs["tool_choice"], "none")
 
     def test_chat_continues_after_tool_limit(self):
-        self.client.responses.create.side_effect = [self.tool_response(21, "batch"), self.final]
+        self.client.responses.create.side_effect = [self.tool_response(TOOL_LIMIT + 1, "batch"), self.final]
         self.bash.return_value = {"exit_code": 0}
         output = io.StringIO()
         with patch.dict(TOOLS["bash"], {"handler": self.bash}), patch("builtins.input", side_effect=["Run", "Hello", "exit"]):
@@ -226,6 +226,28 @@ class ToolCallingTests(unittest.TestCase):
         sandbox.apply.assert_called_once_with(b'reviewed patch')
         self.assertEqual(self.client.responses.create.call_count, 1)
 
+    def test_content_notes_do_not_trigger_fixes_or_enter_agent_history(self):
+        sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
+        review = Review(
+            verdict='no_issues', findings=[], summary='No dangerous code.',
+            notes=['Confirm the biography and dates before publishing.'],
+        )
+        response = SimpleNamespace(output_text=review.model_dump_json(), usage=None)
+        messages = []
+        output = io.StringIO()
+        with (
+            patch('main.reply', return_value=self.final) as coder,
+            patch('main.review_patch', return_value=(review, response, b'reviewed patch')) as reviewer,
+            redirect_stdout(output),
+        ):
+            run_task(self.client, 'test/model', messages, 'Create portfolio', sandbox)
+        coder.assert_called_once()
+        reviewer.assert_called_once()
+        sandbox.apply.assert_called_once_with(b'reviewed patch')
+        self.assertNotIn(review.notes[0], output.getvalue())
+        self.assertNotIn(review.notes[0], json.dumps(messages))
+        self.assertEqual(json.loads(response.output_text)['notes'], review.notes)
+
     def test_inconclusive_review_does_not_apply_or_retry(self):
         sandbox = Mock(export=Mock(return_value=Path('/example/.agent-harness')))
         self.client.responses.create.return_value = self.final
@@ -318,7 +340,7 @@ class ToolCallingTests(unittest.TestCase):
     def test_budget_is_shared_across_tools(self):
         echo = Mock(return_value={"echo": "hello"})
         echo_tool = {"description": "Echo text.", "args_model": EchoArgs, "handler": echo}
-        response = self.tool_response(21, "mixed")
+        response = self.tool_response(TOOL_LIMIT + 1, "mixed")
         for index, call in enumerate(response.output):
             if index % 2:
                 call.name = "echo"
@@ -327,8 +349,8 @@ class ToolCallingTests(unittest.TestCase):
         self.bash.return_value = {"exit_code": 0}
         with patch.dict(TOOLS, {"echo": echo_tool}), self.assertRaises(ToolLimitReached):
             self.run_reply([])
-        self.assertEqual(self.bash.call_count, 10)
-        self.assertEqual(echo.call_count, 10)
+        self.assertEqual(self.bash.call_count, (TOOL_LIMIT + 1) // 2)
+        self.assertEqual(echo.call_count, TOOL_LIMIT // 2)
 
 
 if __name__ == "__main__":

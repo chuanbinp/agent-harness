@@ -49,10 +49,11 @@ def print_usage(response):
     console.print(summary, style="dim", soft_wrap=True)
 
 
-def print_response(response, title, style):
-    if response.output_text:
+def print_response(response, title, style, *, text=None):
+    text = response.output_text if text is None else text
+    if text:
         console.print(f"\n--- {title} ---", style=style)
-        print_answer(response.output_text)
+        print_answer(text)
     print_usage(response)
 
 

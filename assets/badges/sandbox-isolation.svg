@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="143" height="28" viewBox="0 0 143 28" role="img" aria-label="Sandbox isolation">
+  <title>Sandbox isolation</title>
+  <rect width="143" height="28" rx="4" fill="#26364A"/>
+  <path d="M4 27H139" stroke="#000" stroke-opacity=".15"/>
+  <text x="71.5" y="18" fill="#ffffff" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">Sandbox isolation</text>
+</svg>

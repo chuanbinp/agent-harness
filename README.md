@@ -1,143 +1,205 @@
 # Agent Harness from scratch
 
-A Python coding-agent runtime built around **sandboxed execution** and **review-gated changes**.
+[Capabilities](#capabilities) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Quick start](#quick-start) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
 
-The orchestration is built from scratch around `client.responses.create()` in
-the OpenAI SDK, using OpenRouter's compatible Responses endpoint. Conversation
-history, tool dispatch, execution limits, and the review/fix loop are managed in
-ordinary Python without an agent framework.
+A Python coding agent built from scratch with the **OpenAI Responses API through
+OpenRouter**. Conversation history, tool dispatch, execution limits, and the
+review/fix loop are ordinary Python, with no agent framework.
+
+## Capabilities
+
+[![Agent runtime](assets/badges/agent-orchestration.svg)](#agent-loop-and-tools)
+[![Sandbox isolation](assets/badges/sandbox-isolation.svg)](#architecture)
+[![Credential boundaries](assets/badges/credential-isolation.svg)](#tavily-credentials-stay-on-the-host)
+[![Review & patch integrity](assets/badges/security-review.svg)](#review-fix-apply)
+[![Failure-path testing](assets/badges/failure-testing.svg)](#verification)
+
+- **Bounded agent execution:** [typed tool dispatch](tools/__init__.py), command timeouts, bounded output, and recoverable tool errors.
+- **Verified execution boundaries:** [mountless sandboxing](sandbox.py) with
+  filesystem, credential, and private-network probes before project files are loaded.
+- **Host-held credentials:** model requests stay on the host; Tavily authentication
+  is [injected by the proxy](#tavily-credentials-stay-on-the-host) while search and
+  browser tools execute in Linux.
+- **Controlled code delivery:** [independent security review](review.py), bounded
+  fix attempts, exact reviewed-patch checks, and [host conflict detection](tests/test_apply.py)
+  before applying changes. Failed or inconclusive reviews leave changes pending.
+- **Failure-path verification:** [regression tests](tests/) cover invalid tool
+  arguments, execution limits, review outages, malicious patch fixtures, symlink
+  rejection, and concurrent host edits.
+
+**Built with**
+
+[![Python 3.12+](assets/badges/python.svg)](pyproject.toml)
+[![OpenAI SDK](assets/badges/openai-sdk.svg)](main.py)
+[![OpenRouter](assets/badges/openrouter.svg)](main.py)
+[![Docker Sandboxes](assets/badges/docker-sandboxes.svg)](sandbox.py)
+[![uv](assets/badges/uv.svg)](uv.lock)
+[![Pydantic](assets/badges/pydantic.svg)](tools/)
+[![agent-browser + Chromium](assets/badges/browser.svg)](browser/Dockerfile)
+[![Tavily](assets/badges/tavily.svg)](sandbox_worker.py)
 
 ## Architecture
 
-![Architecture: host agent, Docker sandbox, review gate, target repository, and OpenRouter](assets/architecture.svg)
+![Architecture: host agent and review gate, sandboxed tools, Tavily search, browser dashboard, and OpenRouter](assets/architecture.svg)
 
-<!-- Fixed SVG coordinates keep this layout consistent across GitHub and local previews. -->
-
-- **Sandboxed execution:** one mountless sandbox per session, a digest-pinned
-  image, 2 CPUs / 2 GiB RAM, and an outbound deny policy. Credentials stay on the
-  host. Configuration checks and host-file / HTTP / TLS probes must pass before
-  tools are enabled; transport failures stop the session.
-- **Review-gated changes:** a separate model request reviews the patch without
-  tools. Pydantic validates its verdict. Before application, the runner checks
-  the exact reviewed bytes, affected host files, paths, and symlinks, then runs
+- **Sandboxed execution:** one mountless Docker sandbox per session, a pinned
+  image, and 2 CPUs / 2 GiB RAM. Public web access is enabled; private networks
+  are blocked. Filesystem and connection probes verify isolation before tools
+  run. API keys stay on the host; Tavily authentication is injected by the proxy.
+- **Review-gated changes:** an independent, tool-free model request checks each
+  patch for dangerous code and exploitable security risks. Before applying it,
+  the runner verifies the reviewed bytes, affected host files, paths, and
   `git apply --check`. Unrelated local edits are preserved.
 
 ## Agent loop and tools
 
-The loop in [`reply()`](main.py) makes the model/tool protocol explicit:
+The loop sends history and tool schemas to `client.responses.create()`, validates
+arguments with Pydantic, executes tools in the sandbox, and returns results with
+the matching `call_id`. It repeats until the model answers, with a 50-call budget.
+Commands have timeouts and bounded output; the terminal shows tool steps,
+changed files, tokens, and provider-reported cost.
 
-1. Send conversation history and tool schemas to `client.responses.create()`.
-2. Validate requested function arguments with Pydantic, execute tools inside the
-   sandbox, and append results or ordinary tool errors with the matching `call_id`.
-3. Send the updated history back to the model. Repeat until it returns an answer,
-   bounded by the per-reply tool budget.
+| Component | Tools | Purpose |
+| --- | --- | --- |
+| Bash | `bash` | Run commands and checks |
+| File access | `read_file`, `write_file`, `edit_file` | Read, write, or replace one exact text match |
+| Tavily | `web_search` | Find up to 10 results with short snippets |
+| agent-browser + Chromium | `browser_help`, `browser_execute` | Discover commands, navigate, and interact with pages |
 
-| Tool | Purpose |
-| --- | --- |
-| `bash` | Run commands and checks with timeouts and bounded output |
-| `read_file` | Read a workspace-relative UTF-8 file |
-| `write_file` | Create or replace a file, including parent directories |
-| `edit_file` | Replace exactly one literal match; reject missing or ambiguous matches |
-
-Schemas and dispatch live in [`tools/`](tools/); execution lives in the
-standard-library sandbox worker. New tools do not require changes to the loop.
+Search finds sources through an API; the browser opens useful results. Browser
+state persists across tool calls. A **localhost dashboard** shows the live viewport
+and activity without moving Chromium outside the sandbox.
 
 ## Review, fix, apply
 
 ![Review, fix, and apply: checked success path, bounded fixes, and blocked application](assets/review-workflow.svg)
 
-Only workspace changes trigger export and review; follow-up questions preserve
-existing artifacts. Each reply has a 20-tool budget. Bash commands have a
-60-second maximum timeout and bounded output. The terminal shows tool steps,
-changed files, token usage, cache usage, and cost when supplied by the provider.
+Only changed workspace files trigger export and review. Security findings get up
+to two automatic fix attempts; failed or inconclusive reviews leave changes
+pending. Content feedback stays in `review.md` as non-blocking notes. Model review
+is probabilistic; application tests remain necessary to establish correctness.
 
-The latest artifacts replace the previous export:
-
-```text
-.agent-harness/
-├── workspace/       # Edited project snapshot
-├── changes.patch
-└── review.md
-```
-
-A successful apply advances the baseline, so later patches contain only pending
-edits. Application changes working files; it does not commit or push them.
+The latest task artifacts live in `.agent-harness/`: the edited `workspace/`,
+`changes.patch`, and `review.md`. Approved patches are applied to the host Git
+repository and advance the baseline. The harness does not commit or push.
 
 ## Quick start
 
-Requires a Unix host, Python 3.12+, `uv`, Git, and the standalone Docker Sandboxes CLI
-(`sbx`, verified with v0.57.0).
+Requires a Unix host, Python 3.12+, `uv`, Git, Docker Desktop, and the standalone
+Docker Sandboxes CLI (`sbx`, tested with v0.57.0).
 
 ```sh
 uv sync --locked
 cp .env.example .env
-```
-
-Set credentials and a model in the Git-ignored `.env` file:
-
-```dotenv
-OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=provider/model
-```
-
-```sh
 sbx login
 sbx daemon start --detach
 ```
 
-For a fresh `sbx` installation without a global policy, initialize one with
-`sbx policy init deny-all`. The harness also sets its own per-sandbox deny rule.
+Set credentials in the Git-ignored `.env` file:
+
+```dotenv
+OPENROUTER_API_KEY=your-openrouter-api-key
+OPENROUTER_MODEL=provider/model
+TAVILY_API_KEY=your-tavily-api-key
+```
+
+`TAVILY_API_KEY` enables search; its real value never enters the sandbox. On a
+fresh `sbx` installation, initialize network policy with `sbx policy init deny-all`.
 
 ```sh
 uv run --env-file .env main.py --repo /path/to/project
 ```
 
-`--repo` selects the host project to update and defaults to the current directory.
-Use `--model provider/model` to override the configured model. Enter a coding
-request at `You:`; type `exit` or `quit` to leave.
+The first launch automatically builds, tests, and imports the browser image;
+later launches reuse its digest. Keep Docker Desktop running for the build.
+See [browser/search architecture](#tools-browser-and-search-inside-the-sandbox) for safety, forwarding, and builds.
+
+Open the **Browser dashboard** URL printed at startup to watch the agent. Type
+`exit` or `quit` to remove the sandbox and its port forwarding. `--repo` defaults
+to the current directory; `--model` overrides the configured model.
 
 ## Verification
 
-The default suite uses mocked model responses and temporary Git repositories.
-It covers tool budgets, argument validation, transport failures, patch integrity,
-file conflicts, and the review/fix/apply decisions without paid API calls.
-
 ```sh
+# Offline suite: mocked models, temporary repositories, no API charges.
 uv run python -m unittest discover -s tests -v
 ```
 
-Opt-in checks exercise the real sandbox and configured review model:
+The offline suite checks runner behavior with mocked model responses; it does
+not measure model detection accuracy. Opt-in checks cover real sandbox execution,
+authenticated search, and model review. The search and review checks consume API credits.
 
 ```sh
-# Provision a real sandbox; edit, verify, export, apply, and clean up a test project.
 HARNESS_TEST_SBX=1 uv run python -m unittest discover -s tests -v
-
-# Five review API calls; no fixture code is executed or applied.
+HARNESS_TEST_SEARCH=1 uv run --env-file .env python -m unittest discover -s tests -p test_search.py -v
 HARNESS_TEST_REVIEW=1 uv run --env-file .env python -m unittest discover -s tests -p test_review_safety.py -v
 ```
 
-[Review fixtures](tests/test_review_safety.py) cover credential upload, destructive
-deletion, authentication bypass, reviewer prompt injection, and a benign control.
+[Review fixtures](tests/test_review_safety.py) test credential theft, destructive
+code, authentication bypass, prompt injection, and harmless content changes.
 
-## Code map
+## Tools: Browser and search inside the sandbox
 
-| Module | Responsibility |
+Search and browser tools execute in a **mountless Linux sandbox**. The agent uses
+Tavily to find sources and agent-browser with Chromium to explore useful pages.
+
+| Tool | Purpose |
 | --- | --- |
-| [main.py](main.py) | Chat, tool orchestration, and bounded fix loop |
-| [sandbox.py](sandbox.py) | Provisioning, isolation checks, export, and checked application |
-| [sandbox_worker.py](sandbox_worker.py) | Standard-library tool execution inside the guest |
-| [review.py](review.py) | Review request, strict verdict validation, and report |
-| [tools/](tools/) | Tool schemas, registration, and argument validation |
-| [display.py](display.py) | Terminal rendering, file summaries, and usage |
+| `web_search` | Return up to 10 Tavily results with titles, URLs, and short snippets |
+| `browser_help` | Discover agent-browser commands and their usage |
+| `browser_execute` | Navigate, inspect, click, and type in Chromium |
 
-## Scope and limitations
+![Browser and search design: host credentials, sandboxed tools, controlled network access, localhost viewing, and review-gated host changes](assets/browser-search.svg)
 
-- Git projects containing UTF-8 text: at most 500 files, 10 MiB total, 1 MiB per
-  file. Metadata, credential paths, and known generated directories are excluded.
-- Dependencies must already exist in the sandbox image. File tools enforce
-  workspace-relative paths; Bash can access the rest of the guest filesystem.
-- One active session per launch directory; only the latest export is retained.
-  Exit attempts to save unfinished work and remove the sandbox. New sessions
-  start from the host project rather than resuming old exports.
-- Model review is probabilistic. Isolation probes and five review fixtures cover
-  specific cases; they do not establish that all code or sandbox behavior is safe.
+Blue shows tool/data traffic, gold credential injection, green dashboard access,
+and red denied connections. Search results return as JSON in the terminal;
+the dashboard shows Chromium's live viewport and browser activity.
+
+### Tavily credentials stay on the host
+
+Set `TAVILY_API_KEY` in the host's Git-ignored `.env` file or environment. The
+runner registers it as a sandbox-scoped `sbx` secret. The worker sends a placeholder;
+the host proxy injects the real key into the `Authorization` header only for
+`api.tavily.com`. The key stays outside the sandbox's environment, files, image,
+and tool arguments. A missing key produces a configuration error.
+
+### View the browser from the host
+
+Open the **Browser dashboard** URL printed at startup. Its host port is assigned
+automatically for each session:
+
+![Browser dashboard forwarding: host localhost port through sbx and the sandbox relay to agent-browser and Chromium](assets/browser-forwarding.svg)
+
+The harness starts the dashboard and `socat` relay, verifies the host binding is
+localhost-only, and checks HTTP availability. One forwarded port carries the
+page, live viewport, and controls over HTTP/WebSockets. Chromium runs headless
+inside Linux; its debugging and session ports remain unpublished.
+
+Public HTTP/HTTPS is allowed; private networks are blocked and checked by startup
+probes before tools run. There is no website threat filter. Browser state persists
+between chat turns; normal exit removes the sandbox and forwarding. Keep screenshots
+and downloads under `/tmp` to exclude them from exported patches.
+
+To recover a running session's URL, use the returned `host_ip` and `host_port`
+for sandbox port **4849**:
+
+```sh
+sbx ls --format json
+sbx port ls YOUR_SANDBOX_NAME --json
+```
+
+### Image build
+
+The first launch automatically runs [build.sh](browser/build.sh) when
+`.agent-harness/browser-image.txt` is missing; Docker Desktop must be running.
+The [Dockerfile](browser/Dockerfile) uses a pinned shell base with agent-browser
+**0.45.1**, Chromium **159.0.8154.112**, Linux dependencies, and `socat`, supporting
+Linux ARM64 and AMD64.
+
+The build tests a page and snapshot with networking disabled, imports the image
+into `sbx`, then saves its immutable digest for reuse. Nothing is pushed to a
+registry. After changing the Dockerfile or browser versions, rebuild explicitly:
+
+```sh
+./browser/build.sh
+```

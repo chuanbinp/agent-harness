@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="28" viewBox="0 0 108 28" role="img" aria-label="Python 3.12+">
+  <title>Python 3.12+</title>
+  <rect width="108" height="28" rx="4" fill="#3776AB"/>
+  <path d="M4 27H104" stroke="#000" stroke-opacity=".15"/>
+  <text x="54" y="18" fill="#ffffff" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">Python 3.12+</text>
+</svg>

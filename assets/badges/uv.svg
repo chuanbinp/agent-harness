@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="38" height="28" viewBox="0 0 38 28" role="img" aria-label="uv">
+  <title>uv</title>
+  <rect width="38" height="28" rx="4" fill="#DE5FE9"/>
+  <path d="M4 27H34" stroke="#000" stroke-opacity=".15"/>
+  <text x="19" y="18" fill="#17202a" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">uv</text>
+</svg>

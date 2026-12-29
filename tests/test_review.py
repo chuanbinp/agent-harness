@@ -40,6 +40,16 @@ class ReviewTests(unittest.TestCase):
         self.assertEqual(reviewed_patch, self.patch.read_bytes())
         self.assertIn(self.review.findings[0], (self.root / 'review.md').read_text())
 
+    def test_content_notes_are_saved_without_blocking_verdict(self):
+        self.response.output_text = Review(
+            verdict='no_issues', findings=[], summary='No dangerous behavior introduced.',
+            notes=['portfolio/index.html: Confirm the employment dates before publishing.'],
+        ).model_dump_json()
+        review, _, _ = review_patch(self.client, 'test/model', [], self.patch)
+        self.assertEqual(review.verdict, 'no_issues')
+        self.assertFalse(review.findings)
+        self.assertIn(review.notes[0], (self.root / 'review.md').read_text())
+
     def test_empty_patch_skips_api_request(self):
         self.patch.write_text('')
         self.assertIsNone(review_patch(self.client, 'test/model', [], self.patch))

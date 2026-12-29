@@ -2,18 +2,28 @@
 
 import json
 import os
+import re
 from pathlib import Path
 import resource
 import shutil
 import subprocess
 import sys
 import tempfile
+import urllib.request
 from uuid import uuid4
 
 from display import print_file_changes
-from sandbox_worker import FILE_LIMIT, SKIP, protected, validate_snapshot
+from sandbox_worker import (
+    FILE_LIMIT, PRIVATE_HTTP_TARGETS, PRIVATE_TCP_TARGETS, SKIP, TAVILY_PLACEHOLDER,
+    protected, validate_snapshot,
+)
 
-KIT = "docker.io/sbx/shell@sha256:8c717c549fb6290283d8544d972d7ebe0b846293a44a9beb33028703a9bc8f0e"
+IMAGE_FILE = Path(__file__).parent / ".agent-harness/browser-image.txt"
+PRIVATE_NETWORKS = (
+    "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
+    "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
+    "240.0.0.0/4", "::/128", "::1/128", "fc00::/7", "fe80::/10", "ff00::/8",
+)
 WORKSPACE = "/home/agent/workspace"
 TRANSPORT_LIMIT = 64 * 1024 * 1024
 
@@ -84,6 +94,7 @@ class Sandbox:
         self.created = False
         self.ready = False
         self.exported_files = None
+        self.dashboard_url = None
 
     def _cli(self, *args, stdin=None, timeout=30, allowed=(0,)):
         if not self.executable:
@@ -118,13 +129,24 @@ class Sandbox:
             result = json.loads(raw)
             if not isinstance(result, dict) or type(result.get("ok")) is not bool:
                 raise ValueError("Invalid worker envelope")
-        except (ValueError, SandboxError) as error:
+            if result["ok"]:
+                return result["result"]
+            message = result["error"]
+            if not isinstance(message, str):
+                raise ValueError("Invalid worker error")
+        except (KeyError, ValueError, SandboxError) as error:
             self.ready = False
             raise SandboxError(f'Sandbox transport failed: {error}') from error
+        raise ValueError(message)
 
-        if not result["ok"]:
-            raise ValueError(result["error"])
-        return result["result"]
+    def _require_network_denied(self, targets, *, explicit=False):
+        for target in targets:
+            policy = json.loads(self._cli(
+                'policy', 'check', 'network', '--sandbox', self.name, '--json', target,
+                allowed=(0, 1),
+            ))
+            if policy.get('allowed') is not False or (explicit and policy.get('deny_kind') != 'explicit'):
+                raise SandboxError(f'Network denial missing for {target}')
 
     def _verify(self):
         info = json.loads(self._cli('inspect', self.name, '--format', 'json'))
@@ -132,13 +154,7 @@ class Sandbox:
             raise SandboxError('Unexpected mounts or MCP servers')
         if info.get('mcp_mode') != 'static' or info.get('secrets') or info.get('published_ports'):
             raise SandboxError('Unexpected sandbox integrations')
-        for target in ('example.com:443', '1.1.1.1:443'):
-            policy = json.loads(self._cli(
-                'policy', 'check', 'network', '--sandbox', self.name, '--json', target,
-                allowed=(0, 1),
-            ))
-            if policy.get('allowed') is not False or policy.get('deny_kind') != 'explicit':
-                raise SandboxError(f'Network denial missing for {target}')
+        self._require_network_denied(('example.com:443', '1.1.1.1:443'), explicit=True)
         with tempfile.TemporaryDirectory(prefix='harness-canary-') as directory:
             canary = Path(directory) / 'secret'
             canary.write_text(uuid4().hex)
@@ -154,15 +170,87 @@ class Sandbox:
         if logs.get('allowed') or not {'example.com:443', 'one.one.one.one:443'} <= denied:
             raise SandboxError('Network probes lack matching deny logs')
 
+    def _configure_tavily(self):
+        key = os.getenv('TAVILY_API_KEY', '').strip()
+        if key:
+            self._cli('secret', 'set-custom', '--sandbox', self.name,
+                      '--host', 'api.tavily.com', '--header', 'Authorization',
+                      '--placeholder', TAVILY_PLACEHOLDER, '--value-stdin', stdin=key)
+
+    def _configure_network(self):
+        """Enable public web access and retain private-network blocks."""
+        self._cli('policy', 'deny', 'network', '--sandbox', self.name,
+                  ','.join(PRIVATE_NETWORKS))
+        self._cli('policy', 'allow', 'network', '--sandbox', self.name, '**:80,**:443')
+        self._cli('policy', 'rm', 'network', '--sandbox', self.name,
+                  '--resource', '**', '--force')
+
+    def _verify_private_network(self):
+        self._require_network_denied(('127.0.0.1:443', '169.254.169.254:80', '[::1]:443'))
+        checks = self._request('probe_private_network', {}, timeout=35)
+        expected = {f'http:{target}' for target in PRIVATE_HTTP_TARGETS}
+        expected.update(f'tcp:{target}' for target in PRIVATE_TCP_TARGETS)
+        if set(checks) != expected or not all(value is True for value in checks.values()):
+            raise SandboxError(f'Private network probes failed: {checks}')
+        logs = json.loads(self._cli('policy', 'log', self.name, '--json'))
+        denied = {(row['host'], row.get('proxy_type')) for row in logs.get('blocked', [])
+                  if row.get('reason') == 'Denied by local rule'}
+        expected_logs = {(target, 'forward') for target in PRIVATE_HTTP_TARGETS}
+        expected_logs.update((target, 'transparent') for target in PRIVATE_TCP_TARGETS)
+        if not expected_logs <= denied:
+            raise SandboxError('Private network probes lack matching deny logs')
+
+    def _browser_image(self):
+        try:
+            image = IMAGE_FILE.read_text().strip()
+        except FileNotFoundError:
+            print('Building browser image for the first run...')
+            script = Path(__file__).with_name('browser') / 'build.sh'
+            result = subprocess.run([str(script)], env=self.env)
+            if result.returncode:
+                raise SandboxError('Browser image build failed; check Docker Desktop and the output above')
+            image = IMAGE_FILE.read_text().strip()
+        if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
+            raise SandboxError('Invalid browser image ID; run ./browser/build.sh')
+        return f'docker.io/library/agent-harness-browser@{image}'
+
+    def _start_browser(self):
+        # Start separately so tool subprocess cleanup preserves the browser daemon.
+        self._cli('exec', self.name, 'agent-browser', 'open', 'about:blank')
+        # Keep forwarding active while the chat waits for user input.
+        self._cli('run', '--name', self.name, '--detach', timeout=60)
+        self._cli('exec', self.name, 'agent-browser', 'dashboard', 'start')
+        self._cli('exec', self.name, 'sh', '-c',
+                  'nohup socat TCP-LISTEN:4849,bind=0.0.0.0,reuseaddr,fork '
+                  'TCP:127.0.0.1:4848 </dev/null >/tmp/browser-dashboard.log 2>&1 &')
+        ports = json.loads(self._cli('port', 'publish', self.name, '4849', '--json'))
+        if len(ports) != 1:
+            raise SandboxError('Expected one dashboard port')
+        port = ports[0]
+        if (port['host_ip'], port['sandbox_port'], port['protocol']) != ('127.0.0.1', 4849, 'tcp4'):
+            raise SandboxError('Dashboard must be forwarded only to localhost')
+        self.dashboard_url = f"http://127.0.0.1:{port['host_port']}"
+        opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
+        with opener.open(self.dashboard_url, timeout=5) as page:
+            if page.status != 200:
+                raise SandboxError('Browser dashboard is not ready')
+        print(f'Browser dashboard: {self.dashboard_url}')
+
     def __enter__(self):
+        image = self._browser_image()
         self.baseline = project_snapshot(self.repo)
         try:
             self.created = True
             self._cli(
                 'create', '--name', self.name, '--skills', 'off', '--static-mcp', 'none',
-                '--deny-network', '**', '--cpus', '2', '--memory', '2g', KIT, timeout=180,
+                '--deny-network', '**', '--cpus', '2', '--memory', '2g',
+                '--pull', 'never', '--template', image, 'shell', timeout=180,
             )
             self._verify()
+            self._configure_tavily()
+            self._configure_network()
+            self._verify_private_network()
+            self._start_browser()
             self._request('load', {'files': self.baseline})
             self.ready = True
             return self
@@ -176,6 +264,8 @@ class Sandbox:
     def call(self, operation, **arguments):
         if not self.ready:
             raise SandboxError('Sandbox is not ready')
+        if operation == 'web_search' and not os.getenv('TAVILY_API_KEY', '').strip():
+            return {'error': 'Set TAVILY_API_KEY in your host environment or .env file'}
         timeout = arguments.get('timeout_seconds', 25) + 5
         try:
             return self._request(operation, arguments, timeout=timeout)

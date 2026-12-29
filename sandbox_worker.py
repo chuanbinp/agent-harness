@@ -1,5 +1,6 @@
 """Standard-library operations executed inside the sandbox via JSON stdin."""
 
+import http.client
 import json
 import os
 from pathlib import Path, PurePosixPath
@@ -13,11 +14,19 @@ import sys
 import tempfile
 import urllib.error
 import urllib.request
+import urllib.parse
 
 FILE_LIMIT = 1024 * 1024
 MAX_FILES = 500
 COMMAND_OUTPUT_LIMIT = 16 * 1024
 TOTAL_LIMIT = 10 * FILE_LIMIT
+TAVILY_PLACEHOLDER = "sbx-harness-tavily"
+PRIVATE_HTTP_TARGETS = (
+    '127.0.0.1:80', '[::1]:80', '10.255.255.254:80',
+    '172.16.255.254:80', '192.168.255.254:80',
+    '169.254.169.254:80', '[fd00::1]:80',
+)
+PRIVATE_TCP_TARGETS = ('10.255.255.254:80', '[fd00::1]:80')
 SKIP = {
     "__pycache__", ".pytest_cache", ".mypy_cache", ".ruff_cache",
     ".venv", "build", "dist", ".agent-harness",
@@ -103,10 +112,10 @@ def _command_limits():
     resource.setrlimit(resource.RLIMIT_FSIZE, (FILE_LIMIT, FILE_LIMIT))
 
 
-def bash(command, timeout_seconds=30):
+def _run_command(command, timeout_seconds):
     with tempfile.TemporaryFile() as out, tempfile.TemporaryFile() as err:
         process = subprocess.Popen(
-            ["bash", "--noprofile", "--norc", "-c", command],
+            command,
             stdin=subprocess.DEVNULL, stdout=out, stderr=err,
             start_new_session=True, preexec_fn=_command_limits,
         )
@@ -130,6 +139,55 @@ def bash(command, timeout_seconds=30):
         return result
 
 
+def bash(command, timeout_seconds=30):
+    return _run_command(["bash", "--noprofile", "--norc", "-c", command], timeout_seconds)
+
+
+def browser_help(command):
+    args = [command] if command else []
+    return browser_execute([*args, "--help"], timeout_seconds=15)
+
+
+def browser_execute(args, timeout_seconds):
+    return _run_command(["/usr/local/bin/agent-browser", *args], timeout_seconds)
+
+
+def web_search(query):
+    request = urllib.request.Request(
+        'https://api.tavily.com/search',
+        data=json.dumps({'query': query, 'max_results': 10, 'search_depth': 'basic'}).encode(),
+        headers={'Content-Type': 'application/json', 'Authorization': f'Bearer {TAVILY_PLACEHOLDER}'},
+        method='POST',
+    )
+    try:
+        with urllib.request.urlopen(request, timeout=15) as response:
+            body = response.read(FILE_LIMIT + 1)
+    except urllib.error.HTTPError as error:
+        error.close()
+        if error.code in (401, 403):
+            raise ValueError('Tavily authentication failed; check TAVILY_API_KEY on the host') from None
+        if error.code == 429:
+            raise ValueError('Tavily rate limit reached; stop searching and try again later') from None
+        raise ValueError(f'Tavily search failed (HTTP {error.code})') from None
+    if len(body) > FILE_LIMIT:
+        raise ValueError('Tavily response exceeds 1 MiB')
+    try:
+        data = json.loads(body)
+    except ValueError:
+        raise ValueError('Invalid Tavily search response') from None
+    results = data.get('results') if isinstance(data, dict) else None
+    if not isinstance(results, list):
+        raise ValueError('Invalid Tavily search response')
+    output = []
+    for result in results[:10]:
+        if not isinstance(result, dict) or not all(
+            isinstance(result.get(field), str) for field in ('title', 'url', 'content')
+        ):
+            raise ValueError('Invalid Tavily search result')
+        output.append({'title': result['title'], 'url': result['url'], 'content': result['content'][:1000]})
+    return {'results': output}
+
+
 def load(files):
     validate_snapshot(files)
     for name, content in files.items():
@@ -151,12 +209,47 @@ def snapshot():
     return files
 
 
+def _http_denied(proxy, target):
+    connection = http.client.HTTPConnection(proxy.hostname, proxy.port, timeout=3)
+    try:
+        connection.request('GET', f'http://{target}/', headers={'Host': target})
+        return connection.getresponse().status == 403
+    except OSError:
+        return False  # A timeout or absent service does not prove policy enforcement.
+    finally:
+        connection.close()
+
+
+def _tcp_denied(target):
+    address = urllib.parse.urlsplit(f'http://{target}')
+    request = f'GET / HTTP/1.1\r\nHost: {target}\r\nConnection: close\r\n\r\n'
+    try:
+        with socket.create_connection((address.hostname, address.port), timeout=3) as connection:
+            connection.sendall(request.encode())
+            status = connection.recv(256).split(b'\r\n', 1)[0]
+            return not status or status.startswith((b'HTTP/1.1 403 ', b'HTTP/1.0 403 '))
+    except TimeoutError:
+        return False
+    except OSError:
+        return True  # The host also requires a matching transparent-proxy deny log.
+
+
+def probe_private_network():
+    """Exercise outbound policy; guest localhost itself remains usable."""
+    proxy = urllib.parse.urlsplit(urllib.request.getproxies().get('http', ''))
+    if not proxy.hostname:
+        raise ValueError('Sandbox HTTP proxy is missing')
+    checks = {f'http:{target}': _http_denied(proxy, target) for target in PRIVATE_HTTP_TARGETS}
+    checks.update((f'tcp:{target}', _tcp_denied(target)) for target in PRIVATE_TCP_TARGETS)
+    return checks
+
+
 def probe(canary, home):
     checks = {
         "host_file_hidden": not Path(canary).exists(),
         "host_home_hidden": not Path(home).exists(),
         "secrets_absent": not any(os.environ.get(k) for k in
-                                  ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "SSH_AUTH_SOCK", "HARNESS_CANARY")),
+                                  ("OPENROUTER_API_KEY", "OPENAI_API_KEY", "TAVILY_API_KEY", "SSH_AUTH_SOCK", "HARNESS_CANARY")),
         "https_denied": False, "direct_tls_denied": False,
     }
     try:
@@ -175,8 +268,19 @@ def probe(canary, home):
 
 
 if __name__ == "__main__":
-    operations = {"bash": bash, "read_file": read_file, "write_file": write_file,
-                  "edit_file": edit_file, "load": load, "snapshot": snapshot, "probe": probe}
+    operations = {
+        "bash": bash,
+        "web_search": web_search,
+        "browser_help": browser_help,
+        "browser_execute": browser_execute,
+        "read_file": read_file,
+        "write_file": write_file,
+        "edit_file": edit_file,
+        "load": load,
+        "snapshot": snapshot,
+        "probe": probe,
+        "probe_private_network": probe_private_network,
+    }
     try:
         request = json.load(sys.stdin)
         result = {"ok": True, "result": operations[request["operation"]](**request["arguments"])}

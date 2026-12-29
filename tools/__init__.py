@@ -6,12 +6,29 @@ from functools import partial
 from sandbox import SandboxError
 
 from .bash import BashArgs
+from .browser import BrowserExecuteArgs, BrowserHelpArgs
 from .files import EditFileArgs, ReadFileArgs, WriteFileArgs
+from .search import WebSearchArgs
 
 TOOLS = {
     "bash": {
         "description": "Run a Bash command inside the isolated project workspace.",
         "args_model": BashArgs,
+        "handler": None,
+    },
+    "web_search": {
+        "description": "Search the web using Tavily. Returns up to 10 titles, URLs, and short snippets.",
+        "args_model": WebSearchArgs,
+        "handler": None,
+    },
+    "browser_help": {
+        "description": "List agent-browser commands or show help for one command inside the sandbox.",
+        "args_model": BrowserHelpArgs,
+        "handler": None,
+    },
+    "browser_execute": {
+        "description": "Execute agent-browser arguments directly inside the sandbox's persistent browser session.",
+        "args_model": BrowserExecuteArgs,
         "handler": None,
     },
     "read_file": {
@@ -33,7 +50,7 @@ TOOLS = {
 
 
 def bind_tools(sandbox):
-    for name in ("bash", "read_file", "write_file", "edit_file"):
+    for name in TOOLS:
         TOOLS[name]["handler"] = partial(sandbox.call, name)
 
 

@@ -1,0 +1,6 @@
+<svg xmlns="http://www.w3.org/2000/svg" width="80" height="28" viewBox="0 0 80 28" role="img" aria-label="Pydantic">
+  <title>Pydantic</title>
+  <rect width="80" height="28" rx="4" fill="#B01855"/>
+  <path d="M4 27H76" stroke="#000" stroke-opacity=".15"/>
+  <text x="40" y="18" fill="#ffffff" text-anchor="middle" font-family="-apple-system, BlinkMacSystemFont, Segoe UI, Arial, sans-serif" font-size="11" font-weight="600">Pydantic</text>
+</svg>
