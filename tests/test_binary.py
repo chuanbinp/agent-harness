@@ -120,10 +120,12 @@ class BinaryWorkflowTests(unittest.TestCase):
         with patch.object(self.box, "_request", return_value=encoded(after)):
             self.assertIsNone(self.box.export(skip_unchanged=True))
 
+    @patch("patches.MAX_REVIEW_BYTES", 100_000)
+    @patch("review.MAX_REVIEW_BYTES", 100_000)
     def test_large_binary_patch_uses_small_text_review(self):
         image = PNG + os.urandom(200_000)
         output = self.export({}, {"assets/og.png": image, "index.html": b"<h1>Page</h1>"})
-        self.assertGreater((output / "changes.patch").stat().st_size, MAX_REVIEW_BYTES)
+        self.assertGreater((output / "changes.patch").stat().st_size, 100_000)
         self.review()
         request = json.loads(self.client.responses.create.call_args.kwargs["input"])
         self.assertIn("<h1>Page</h1>", request["patch"])
