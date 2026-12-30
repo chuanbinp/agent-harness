@@ -83,7 +83,10 @@ class SandboxTests(unittest.TestCase):
             build.return_value.returncode = 0
             self.assertTrue(box._browser_image().endswith('@' + digest))
         build.assert_called_once()
-        self.assertTrue(build.call_args.args[0][0].endswith('/browser/build.sh'))
+        command = build.call_args.args[0]
+        self.assertEqual(command[0], 'sh')
+        self.assertTrue(command[1].endswith('/browser/build.sh'))
+        self.assertEqual(command[2], str(image_file))
         self.assertNotIn('OPENROUTER_API_KEY', build.call_args.kwargs['env'])
 
     def test_saved_browser_image_skips_build(self):
@@ -96,6 +99,7 @@ class SandboxTests(unittest.TestCase):
     def test_failed_build_stops_before_sandbox_creation(self):
         box = Sandbox('.')
         with (
+            patch('sandbox.project_snapshot', return_value={}),
             patch('sandbox.IMAGE_FILE') as image_file,
             patch('sandbox.subprocess.run') as build,
             patch.object(box, '_cli') as cli,
@@ -283,6 +287,65 @@ class SandboxTests(unittest.TestCase):
             subprocess.run(['git', 'apply', '-'], cwd=root, input=patch_text.encode('utf-8'), check=True)
             actual = {p.name: p.read_bytes().decode("utf-8") for p in root.iterdir() if p.is_file()}
             self.assertEqual(actual, after)
+
+    def test_plain_folder_is_initialized_without_staging_or_committing(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'app.py').write_text('print(1)')
+            self.assertEqual(project_snapshot(root), {'app.py': 'print(1)'})
+            self.assertTrue((root / '.git').is_dir())
+            self.assertEqual((root / 'app.py').read_text(), 'print(1)')
+            self.assertEqual(subprocess.check_output(['git', 'ls-files', '--cached'], cwd=root), b'')
+            head = subprocess.run(['git', 'rev-parse', '--verify', 'HEAD'], cwd=root, capture_output=True)
+            self.assertNotEqual(head.returncode, 0)
+
+    def test_parent_repository_is_reused_without_nested_initialization(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            subprocess.run(['git', 'init', '-q', str(root)], check=True)
+            config = (root / '.git/config').read_bytes()
+            child = root / 'subproject'
+            child.mkdir()
+            (child / 'app.py').write_text('print(1)')
+            self.assertEqual(project_snapshot(child), {'app.py': 'print(1)'})
+            self.assertFalse((child / '.git').exists())
+            self.assertEqual((root / '.git/config').read_bytes(), config)
+
+    def test_broken_git_metadata_is_not_reinitialized(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            metadata = root / '.git'
+            metadata.write_text('gitdir: missing-directory\n')
+            child = root / 'subproject'
+            child.mkdir()
+            with self.assertRaisesRegex(SandboxError, 'existing Git repository'):
+                project_snapshot(child)
+            self.assertEqual(metadata.read_text(), 'gitdir: missing-directory\n')
+            self.assertFalse((child / '.git').exists())
+
+    def test_bare_repositories_are_not_given_a_nested_working_tree(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            subprocess.run(['git', 'init', '--bare', '-q', str(root)], check=True)
+            with self.assertRaisesRegex(SandboxError, 'bare repository'):
+                project_snapshot(root)
+            self.assertFalse((root / '.git').exists())
+
+    def test_failed_git_initialization_stops_before_image_or_sandbox_startup(self):
+        with TemporaryDirectory() as directory:
+            box = Sandbox(directory)
+            with (
+                patch('sandbox.subprocess.run', side_effect=[
+                    subprocess.CompletedProcess([], 128, '', 'not a git repository'),
+                    subprocess.CompletedProcess([], 1, '', 'permission denied'),
+                ]),
+                patch.object(box, '_browser_image') as image,
+                patch.object(box, '_cli') as cli,
+            ):
+                with self.assertRaisesRegex(SandboxError, 'Git initialization failed'):
+                    box.__enter__()
+            image.assert_not_called()
+            cli.assert_not_called()
 
     def test_snapshot_keeps_untracked_code_but_excludes_secrets(self):
         with TemporaryDirectory() as directory:

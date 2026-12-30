@@ -26,6 +26,20 @@ class ApplyTests(unittest.TestCase):
             box.export()
         return box, (box.output / 'changes.patch').read_bytes()
 
+    def test_apply_works_in_an_automatically_initialized_repository(self):
+        with TemporaryDirectory() as directory:
+            root = Path(directory).resolve()
+            (root / 'app.py').write_text('original')
+            box = Sandbox(root)
+            box.output = root / '.agent-harness'
+            box.baseline = project_snapshot(root)
+            with patch.object(box, '_request', return_value={'app.py': 'updated'}):
+                output = box.export()
+            box.apply((output / 'changes.patch').read_bytes())
+            self.assertEqual((root / 'app.py').read_text(), 'updated')
+            self.assertTrue((root / '.git').is_dir())
+            self.assertEqual(subprocess.check_output(['git', 'ls-files', '--cached'], cwd=root), b'')
+
     def test_apply_edits_additions_and_deletions(self):
         after = {'app.py': 'new\r\n', 'empty.py': '', 'nested/new.py': 'hello\n'}
         box, reviewed_patch = self.prepare({'app.py': 'old\r\n', 'deleted.py': 'old'}, after)

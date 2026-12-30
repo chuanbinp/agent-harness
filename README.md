@@ -1,6 +1,6 @@
 # Agent Harness from scratch
 
-[Capabilities](#capabilities) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Quick start](#quick-start) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
+[Capabilities](#capabilities) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Usage](#usage) · [Dev](#dev) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
 
 A Python coding agent built from scratch with the **OpenAI Responses API through
 OpenRouter**. Conversation history, tool dispatch, execution limits, and the
@@ -83,42 +83,86 @@ The latest task artifacts live in `.agent-harness/`: the edited `workspace/`,
 `changes.patch`, and `review.md`. Approved patches are applied to the host Git
 repository and advance the baseline. The harness does not commit or push.
 
-## Quick start
+## Usage
 
 Requires a Unix host, Python 3.12+, `uv`, Git, Docker Desktop, and the standalone
 Docker Sandboxes CLI (`sbx`, tested with v0.57.0).
 
+Install once from this checkout:
+
 ```sh
-uv sync --locked
-cp .env.example .env
+uv tool install .
 sbx login
 sbx daemon start --detach
 ```
 
-Set credentials in the Git-ignored `.env` file:
+If `harness` is not on PATH, run `uv tool update-shell` and restart your shell.
+Set credentials in your terminal for the current session:
 
-```dotenv
-OPENROUTER_API_KEY=your-openrouter-api-key
-OPENROUTER_MODEL=provider/model
-TAVILY_API_KEY=your-tavily-api-key
+```sh
+export OPENROUTER_API_KEY="your-openrouter-api-key"
+export OPENROUTER_MODEL="provider/model"
+export TAVILY_API_KEY="your-tavily-api-key"  # optional: enables web search
 ```
 
-`TAVILY_API_KEY` enables search; its real value never enters the sandbox. On a
-fresh `sbx` installation, initialize network policy with `sbx policy init deny-all`.
+For persistence across terminal sessions, add these exports to `~/.zshrc` and run
+`source ~/.zshrc` or open a new terminal. Then launch from any project folder:
+
+```sh
+cd /path/to/project
+harness
+```
+
+`--repo` defaults to the current directory; `--model` overrides the environment.
+If the folder is outside a Git repository, the harness runs `git init` automatically.
+It does not stage files, create commits, or configure a remote.
+Tavily credentials stay on the host. On a fresh `sbx` installation, initialize
+network policy with `sbx policy init deny-all`.
+
+The first launch builds, tests, and imports the browser image; later launches
+reuse its cached digest. Keep Docker Desktop running. Open the **Browser dashboard**
+URL printed at startup; `exit` or `quit` removes the sandbox and forwarding.
+
+### Uninstall
+
+```sh
+harness uninstall
+```
+
+Lists harness sandboxes, browser image references, and the image pin; asks once,
+then removes them and hands off to `uv tool uninstall agent-harness`. No API
+credentials are needed. Credentials, source files, project artifacts, and shared
+Docker/sbx/uv caches are kept.
+
+To also delete pending patches and workspace exports in one explicit Git directory:
+
+```sh
+harness uninstall --purge --repo /path/to/project
+```
+
+If cleanup fails, the CLI stays installed so you can retry. Start Docker Desktop
+and the sbx daemon first. For application-only removal, use
+`uv tool uninstall agent-harness`.
+
+## Dev
+
+From the harness checkout, install dependencies and create a local credential file:
+
+```sh
+uv sync --locked
+cp .env.example .env
+```
+
+Fill in `.env`, then run against the project you want to work on:
 
 ```sh
 uv run --env-file .env main.py --repo /path/to/project
 ```
 
-The first launch automatically builds, tests, and imports the browser image;
-later launches reuse its digest. Keep Docker Desktop running for the build.
-See [browser/search architecture](#tools-browser-and-search-inside-the-sandbox) for safety, forwarding, and builds.
+After changing the harness code, refresh the installed command with
+`uv tool install --reinstall .`.
 
-Open the **Browser dashboard** URL printed at startup to watch the agent. Type
-`exit` or `quit` to remove the sandbox and its port forwarding. `--repo` defaults
-to the current directory; `--model` overrides the configured model.
-
-## Verification
+### Verification
 
 ```sh
 # Offline suite: mocked models, temporary repositories, no API charges.
@@ -200,7 +244,8 @@ sbx port ls YOUR_SANDBOX_NAME --json
 ### Image build
 
 The first launch automatically runs [build.sh](browser/build.sh) when
-`.agent-harness/browser-image.txt` is missing; Docker Desktop must be running.
+`~/.cache/agent-harness/browser-image.txt` is missing (or under `XDG_CACHE_HOME`);
+Docker Desktop must be running.
 The [Dockerfile](browser/Dockerfile) uses a pinned shell base with agent-browser
 **0.45.1**, Chromium **159.0.8154.112**, Linux dependencies, and `socat`, supporting
 Linux ARM64 and AMD64.

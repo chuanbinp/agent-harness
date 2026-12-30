@@ -18,7 +18,7 @@ from sandbox_worker import (
     protected, validate_snapshot,
 )
 
-IMAGE_FILE = Path(__file__).parent / ".agent-harness/browser-image.txt"
+IMAGE_FILE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness/browser-image.txt"
 PRIVATE_NETWORKS = (
     "0.0.0.0/8", "10.0.0.0/8", "100.64.0.0/10", "127.0.0.0/8",
     "169.254.0.0/16", "172.16.0.0/12", "192.168.0.0/16", "224.0.0.0/4",
@@ -36,7 +36,27 @@ def _output_limit():
     resource.setrlimit(resource.RLIMIT_FSIZE, (TRANSPORT_LIMIT, TRANSPORT_LIMIT))
 
 
+def _ensure_git(repo):
+    result = subprocess.run(
+        ["git", "-c", "core.fsmonitor=false", "rev-parse", "--is-inside-work-tree"],
+        cwd=repo, capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode == 0:
+        if result.stdout.strip() != "true":
+            raise SandboxError("Select a Git working directory, not a bare repository")
+        return
+    if any(os.path.lexists(parent / ".git") for parent in (repo, *repo.parents)):
+        raise SandboxError(f"Cannot read existing Git repository: {result.stderr.strip()}")
+    result = subprocess.run(
+        ["git", "init", "--quiet"], cwd=repo, capture_output=True, text=True, timeout=30,
+    )
+    if result.returncode:
+        raise SandboxError(f"Git initialization failed: {result.stderr.strip()}")
+    print(f"Initialized Git repository: {repo}")
+
+
 def project_snapshot(repo):
+    _ensure_git(repo)
     names = subprocess.check_output(
         ["git", "-c", "core.fsmonitor=false", "ls-files", "--cached", "--others", "--exclude-standard", "-z"], cwd=repo,
     ).decode().split('\0')
@@ -206,12 +226,12 @@ class Sandbox:
         except FileNotFoundError:
             print('Building browser image for the first run...')
             script = Path(__file__).with_name('browser') / 'build.sh'
-            result = subprocess.run([str(script)], env=self.env)
+            result = subprocess.run(["sh", str(script), str(IMAGE_FILE)], env=self.env)
             if result.returncode:
                 raise SandboxError('Browser image build failed; check Docker Desktop and the output above')
             image = IMAGE_FILE.read_text().strip()
         if not re.fullmatch(r'sha256:[0-9a-f]{64}', image):
-            raise SandboxError('Invalid browser image ID; run ./browser/build.sh')
+            raise SandboxError(f'Invalid browser image ID; remove {IMAGE_FILE} and rerun harness')
         return f'docker.io/library/agent-harness-browser@{image}'
 
     def _start_browser(self):
@@ -237,8 +257,8 @@ class Sandbox:
         print(f'Browser dashboard: {self.dashboard_url}')
 
     def __enter__(self):
-        image = self._browser_image()
         self.baseline = project_snapshot(self.repo)
+        image = self._browser_image()
         try:
             self.created = True
             self._cli(

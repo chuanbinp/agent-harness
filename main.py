@@ -3,6 +3,7 @@
 import argparse
 import json
 import os
+import sys
 
 from openai import APIError, OpenAI
 
@@ -10,8 +11,9 @@ from display import console, pretty_json, print_response, print_tool_result, pri
 from review import review_patch
 from sandbox import Sandbox
 from tools import bind_tools, execute_tool, tool_definitions
+from uninstall import main as uninstall
 
-TOOL_LIMIT = 75
+TOOL_LIMIT = 200
 MAX_FIX_ATTEMPTS = 2
 FIX_REQUEST = (
     "Fix the concrete security findings in the previous review using sandbox tools. "
@@ -172,7 +174,12 @@ def chat(client, model, sandbox):
 
 
 def main():
-    parser = argparse.ArgumentParser(description=__doc__)
+    if sys.argv[1:2] == ["uninstall"]:
+        uninstall(sys.argv[2:])
+        return
+    parser = argparse.ArgumentParser(
+        description=__doc__, epilog="Run 'harness uninstall --help' for removal options.",
+    )
     parser.add_argument("--model", default=os.getenv("OPENROUTER_MODEL"))
     parser.add_argument(
         "--repo", default=".", help="Host Git project for sandbox edits and reviewed patches",
@@ -181,7 +188,7 @@ def main():
 
     api_key = os.getenv("OPENROUTER_API_KEY")
     if not api_key:
-        parser.error("Set OPENROUTER_API_KEY in your environment or .env file")
+        parser.error("Set OPENROUTER_API_KEY in your environment (e.g. via direnv)")
     if not args.model:
         parser.error("Set OPENROUTER_MODEL or pass --model author/model")
 
