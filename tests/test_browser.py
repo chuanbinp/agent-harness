@@ -46,10 +46,11 @@ class BrowserTests(unittest.TestCase):
             with patch('sandbox.Sandbox') as box:
                 bind_tools(box)
                 for arguments in (
-                    {'args': 'open example.com', 'timeout_seconds': 5},
-                    {'args': [], 'timeout_seconds': 5},
+                    {'args': 'open example.com', 'timeout_seconds': 30},
+                    {'args': [], 'timeout_seconds': 30},
                     {'args': ['open'], 'timeout_seconds': 61},
-                    {'args': [3], 'timeout_seconds': 5},
+                    {'args': ['snapshot'], 'timeout_seconds': 10},
+                    {'args': [3], 'timeout_seconds': 30},
                 ):
                     self.assertIn('error', json.loads(execute_tool('browser_execute', json.dumps(arguments))))
                 box.call.assert_not_called()
@@ -117,7 +118,7 @@ class ScreenshotTests(unittest.TestCase):
             patch.dict(TOOLS['browser_execute'], {'handler': browser_execute}),
             patch('sandbox_worker._run_command', return_value={"exit_code": 0, "timed_out": False}),
         ):
-            result = execute_tool('browser_execute', '{"args":["screenshot"],"timeout_seconds":20}')
+            result = execute_tool('browser_execute', '{"args":["screenshot"],"timeout_seconds":30}')
         self.assertIn('error', json.loads(result))
 
     def test_symlinks_and_nonregular_files_are_rejected(self):

@@ -91,7 +91,7 @@ Docker Sandboxes CLI (`sbx`, tested with v0.57.0).
 Install once from this checkout:
 
 ```sh
-uv tool install .
+sh install.sh
 sbx login
 sbx daemon start --detach
 ```
@@ -119,9 +119,13 @@ It does not stage files, create commits, or configure a remote.
 Tavily credentials stay on the host. On a fresh `sbx` installation, initialize
 network policy with `sbx policy init deny-all`.
 
-The first launch builds, tests, and imports the browser image; later launches
-reuse its cached digest. Keep Docker Desktop running. Open the **Browser dashboard**
-URL printed at startup; `exit` or `quit` removes the sandbox and forwarding.
+The first launch builds, tests, and caches the browser image. Keep Docker Desktop
+running; `exit` or `quit` removes the sandbox and forwarding.
+
+When `code` is on PATH, `install.sh` adds the VS Code bridge. Run `harness` from a
+**new VS Code terminal** to open the dashboard as a tab; otherwise it uses your
+default browser. Reload VS Code if needed, or use the printed URL. Rerun the
+installer after adding `code` to PATH. Chromium and agent actions stay sandboxed.
 
 ### Uninstall
 
@@ -132,7 +136,8 @@ harness uninstall
 Lists harness sandboxes, browser image references, and the image pin; asks once,
 then removes them and hands off to `uv tool uninstall agent-harness`. No API
 credentials are needed. Credentials, source files, project artifacts, and shared
-Docker/sbx/uv caches are kept.
+Docker/sbx/uv caches are kept. Remove the optional VS Code bridge with
+`code --uninstall-extension agent-harness.browser`.
 
 To also delete pending patches and workspace exports in one explicit Git directory:
 
@@ -167,6 +172,8 @@ After changing the harness code, refresh the installed command with
 ```sh
 # Offline suite: mocked models, temporary repositories, no API charges.
 uv run python -m unittest discover -s tests -v
+# Optional bridge checks (requires Node.js; no npm dependencies).
+node --test tests/test_viewer.cjs
 ```
 
 The offline suite checks runner behavior with mocked model responses; it does
@@ -218,8 +225,8 @@ and tool arguments. A missing key produces a configuration error.
 
 ### View the browser from the host
 
-Open the **Browser dashboard** URL printed at startup. Its host port is assigned
-automatically for each session:
+The **Browser dashboard** opens automatically. Its printed URL uses a host port
+assigned automatically for each session:
 
 ![Browser dashboard forwarding: host localhost port through sbx and the sandbox relay to agent-browser and Chromium](assets/browser-forwarding.svg)
 

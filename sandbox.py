@@ -13,6 +13,7 @@ import urllib.request
 from uuid import uuid4
 
 from display import print_file_changes
+from viewer import open_dashboard
 from sandbox_worker import (
     FILE_LIMIT, PRIVATE_HTTP_TARGETS, PRIVATE_TCP_TARGETS, SKIP, TAVILY_PLACEHOLDER,
     protected, validate_snapshot,
@@ -126,7 +127,9 @@ class Sandbox:
                     input=stdin, text=True, env=self.env, stdout=out, stderr=err,
                     timeout=timeout, preexec_fn=_output_limit,
                 )
-            except (OSError, subprocess.TimeoutExpired) as error:
+            except subprocess.TimeoutExpired:
+                raise TimeoutError(f'sbx {args[0]} timed out after {timeout}s') from None
+            except OSError as error:
                 raise SandboxError(f'sbx {args[0]} failed: {error}') from error
             out.seek(0)
             err.seek(0)
@@ -273,6 +276,7 @@ class Sandbox:
             self._start_browser()
             self._request('load', {'files': self.baseline})
             self.ready = True
+            open_dashboard(self.dashboard_url)
             return self
         except BaseException:
             try:
@@ -289,6 +293,11 @@ class Sandbox:
         timeout = arguments.get('timeout_seconds', 25) + 5
         try:
             return self._request(operation, arguments, timeout=timeout)
+        except TimeoutError as error:
+            return {
+                "error": f"{error}. Execution state is unknown; inspect the sandbox before retrying.",
+                "timed_out": True,
+            }
         except ValueError as error:
             return {"error": str(error)}
 

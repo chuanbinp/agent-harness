@@ -369,7 +369,8 @@ class RealSandboxTest(unittest.TestCase):
             def call(name, **arguments):
                 return json.loads(execute_tool(name, json.dumps(arguments)))
 
-            with box, patch.dict(TOOLS, {name: tool.copy() for name, tool in TOOLS.items()}):
+            with patch('sandbox.open_dashboard') as open_browser, box, patch.dict(TOOLS, {name: tool.copy() for name, tool in TOOLS.items()}):
+                open_browser.assert_called_once_with(box.dashboard_url)
                 bind_tools(box)
                 opener = urllib.request.build_opener(urllib.request.ProxyHandler({}))
                 with opener.open(box.dashboard_url, timeout=5) as page:
@@ -378,12 +379,12 @@ class RealSandboxTest(unittest.TestCase):
                 help_result = call('browser_help', command='')
                 self.assertEqual(help_result['exit_code'], 0, help_result)
                 self.assertIn('snapshot', help_result['stdout'])
-                browser = call('browser_execute', args=['open', 'data:text/html,<h1>Browser ready</h1>'], timeout_seconds=20)
+                browser = call('browser_execute', args=['open', 'data:text/html,<h1>Browser ready</h1>'], timeout_seconds=30)
                 self.assertEqual(browser['exit_code'], 0, browser)
-                snapshot = call('browser_execute', args=['snapshot'], timeout_seconds=20)
+                snapshot = call('browser_execute', args=['snapshot'], timeout_seconds=30)
                 self.assertIn('Browser ready', snapshot['stdout'])
                 for args in (["screenshot"], ["screenshot", "--full"]):
-                    image_result = execute_tool('browser_execute', json.dumps({'args': args, 'timeout_seconds': 20}))
+                    image_result = execute_tool('browser_execute', json.dumps({'args': args, 'timeout_seconds': 30}))
                     self.assertIsInstance(image_result, list)
                     metadata = json.loads(image_result[0]['text'])['screenshot']
                     image = base64.b64decode(image_result[1]['image_url'].split(',', 1)[1])

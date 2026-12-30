@@ -57,7 +57,7 @@ class ToolCallingTests(unittest.TestCase):
 
     def test_screenshot_reaches_model_as_image_without_printing_base64(self):
         self.call.name = "browser_execute"
-        self.call.arguments = '{"args":["screenshot"],"timeout_seconds":20}'
+        self.call.arguments = '{"args":["screenshot"],"timeout_seconds":30}'
         image_url = "data:image/png;base64,IMAGE_PAYLOAD_MUST_NOT_BE_PRINTED"
         result = {
             "exit_code": 0, "screenshot": {"width": 640, "height": 480, "bytes": 12345},

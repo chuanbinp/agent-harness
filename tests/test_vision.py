@@ -27,15 +27,15 @@ class LiveVisionTest(unittest.TestCase):
             "data:text/html,<body style='margin:40px;background:white;"
             f"color:black;font:96px monospace'>{label}</body>"
         )
-        arguments = json.dumps({"args": ["screenshot"], "timeout_seconds": 20})
+        arguments = json.dumps({"args": ["screenshot"], "timeout_seconds": 30})
         with TemporaryDirectory() as directory:
             subprocess.run(["git", "init", "-q", directory], check=True)
             box = Sandbox(directory)
             box.output = Path(directory) / ".agent-harness"
             with box, patch.dict(TOOLS, {name: tool.copy() for name, tool in TOOLS.items()}):
                 bind_tools(box)
-                box.call("browser_execute", args=["set", "viewport", "800", "300"], timeout_seconds=20)
-                opened = box.call("browser_execute", args=["open", page], timeout_seconds=20)
+                box.call("browser_execute", args=["set", "viewport", "800", "300"], timeout_seconds=30)
+                opened = box.call("browser_execute", args=["open", page], timeout_seconds=30)
                 self.assertEqual(opened["exit_code"], 0, opened)
                 image_result = execute_tool("browser_execute", arguments)
                 self.assertIsInstance(image_result, list)

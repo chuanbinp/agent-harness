@@ -1,0 +1,22 @@
+{
+  "name": "browser",
+  "displayName": "Agent Harness Browser",
+  "description": "Open the sandbox dashboard in the current VS Code window.",
+  "publisher": "agent-harness",
+  "version": "0.1.0",
+  "engines": {
+    "vscode": "^1.109.0"
+  },
+  "main": "./extension.js",
+  "extensionKind": [
+    "ui"
+  ],
+  "activationEvents": [
+    "onStartupFinished"
+  ],
+  "capabilities": {
+    "untrustedWorkspaces": {
+      "supported": false
+    }
+  }
+}

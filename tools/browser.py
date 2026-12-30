@@ -17,4 +17,4 @@ class BrowserExecuteArgs(BaseModel):
     args: list[Annotated[str, Field(min_length=1)]] = Field(
         min_length=1, description='CLI arguments, for example ["snapshot", "-i"]. No shell syntax.',
     )
-    timeout_seconds: int = Field(ge=1, le=60)
+    timeout_seconds: int = Field(ge=30, le=60)
