@@ -46,7 +46,7 @@ review/fix loop are ordinary Python, with no agent framework.
 
 Building a landing page with sandboxed tools, browser feedback, and security review
 
-**Live demo:** [froyo-demo.chuanbinphoe.site](https://froyo-demo.chuanbinphoe.site/)
+**Demo site created in this video:** [froyo-demo.chuanbinphoe.site](https://froyo-demo.chuanbinphoe.site/)
 
 https://github.com/user-attachments/assets/1f856816-3393-4643-a20c-ae61b48dd34f
 
