@@ -80,8 +80,15 @@ pending. Content feedback stays in `review.md` as non-blocking notes. Model revi
 is probabilistic; application tests remain necessary to establish correctness.
 
 The latest task artifacts live in `.agent-harness/`: the edited `workspace/`,
-`changes.patch`, and `review.md`. Approved patches are applied to the host Git
-repository and advance the baseline. The harness does not commit or push.
+`changes.patch`, `review-input.json`, and `review.md`. Approved patches are applied
+to the host Git repository and advance the baseline. The harness does not commit
+or push.
+
+Snapshots and patches preserve binary assets. Recognized images and fonts can
+apply after text review; `review.md` records that their binary contents were not
+inspected. Other binary changes require manual application. File tools remain
+UTF-8 text-only. Limits: 1 MiB per file, 10 MiB per snapshot, 100 KB of reviewed
+text, and 32 MiB per complete patch.
 
 ## Usage
 
@@ -211,9 +218,10 @@ the dashboard shows Chromium's live viewport and browser activity.
 **Visual feedback:** `browser_execute` with `args: ["screenshot"]` (viewport) or
 `["screenshot", "--full"]` (full page) returns images to a vision-capable model
 for desktop/mobile UI iteration. PNGs are checked inside Linux (**1 MiB / 8 million
-pixels**), sent through OpenRouter to the provider, and deleted locally after
-encoding. The terminal shows metadata only. Treat image contents as untrusted;
-explicit screenshot paths save files without attaching images.
+pixels**) and sent through OpenRouter to the provider. Add a PNG path, e.g.
+`["screenshot", "assets/og.png"]`, to save and inspect the same capture. Pathless
+captures are deleted after encoding; saved files remain. The terminal shows
+metadata only. Treat image contents as untrusted.
 
 ### Tavily credentials stay on the host
 

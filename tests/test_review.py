@@ -5,7 +5,7 @@ from types import SimpleNamespace
 import unittest
 from unittest.mock import Mock
 
-from review import MAX_PATCH_BYTES, Review, review_patch
+from review import MAX_REVIEW_BYTES, Review, review_patch
 
 
 class ReviewTests(unittest.TestCase):
@@ -57,7 +57,7 @@ class ReviewTests(unittest.TestCase):
         self.assertFalse((self.root / 'review.md').exists())
 
     def test_large_patch_is_not_silently_truncated(self):
-        self.patch.write_bytes(b'x' * (MAX_PATCH_BYTES + 1))
+        self.patch.write_bytes(b'x' * (MAX_REVIEW_BYTES + 1))
         with self.assertRaises(ValueError):
             review_patch(self.client, 'test/model', [], self.patch)
         self.client.responses.create.assert_not_called()

@@ -39,12 +39,14 @@ Search
 Browser
 - browser_help discovers commands; an empty command lists all. browser_execute
   takes CLI arguments: open a URL, run snapshot -i, then click/fill returned refs.
-- Sessions persist across calls. Keep profiles, downloads, and screenshots outside
-  the workspace (use /tmp). Public web access has no threat filter.
+- Sessions persist across calls. Keep profiles, downloads, and temporary screenshots
+  in /tmp; save requested image assets in the workspace. Public web access has no threat filter.
 
 UI checks
 - Inspect desktop/mobile views using browser_execute with ["screenshot"] or
-  ["screenshot", "--full"] for full pages. If oversized, shrink the viewport or scroll/capture.
+  ["screenshot", "--full"] for full pages. Add a .png path to save and inspect the
+  same capture. Inspect the attached image directly; do not read_file or reopen it
+  just to view it. If oversized, shrink the viewport or scroll/capture.
 - Check spacing, typography, contrast, alignment, and overflow alongside DOM
   measurements and interaction checks. Fix problems, reload, and recapture before
   your final reply.
@@ -112,7 +114,10 @@ def run_task(client, model, messages, prompt, sandbox):
             return
         console.print("Reviewing exported changes...", style="dim")
         try:
-            result = review_patch(client, model, messages, output / "changes.patch")
+            result = review_patch(
+                client, model, messages, output / "changes.patch",
+                review_input_hash=sandbox.review_input_hash,
+            )
         except (APIError, OSError, ValueError) as error:
             console.print(f"Review unavailable: {error}. Patch not applied.", style="bold red")
             return

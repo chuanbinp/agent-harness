@@ -1,4 +1,5 @@
 import base64
+import hashlib
 import json
 import struct
 import os
@@ -189,7 +190,7 @@ class SandboxTests(unittest.TestCase):
             patch_text = (second / 'changes.patch').read_text()
             self.assertIn('-original', patch_text)
             self.assertIn('+second fix', patch_text)
-            self.assertEqual({p.name for p in second.iterdir()}, {'workspace', 'changes.patch', 'review.md'})
+            self.assertEqual({p.name for p in second.iterdir()}, {'workspace', 'changes.patch', 'review-input.json', 'review.md'})
 
     def test_export_rejects_symlink_destinations(self):
         with TemporaryDirectory() as directory:
@@ -283,8 +284,8 @@ class SandboxTests(unittest.TestCase):
             for name, content in before.items():
                 (root / name).write_bytes(content.encode("utf-8"))
             patch_text = make_patch(before, after)
-            subprocess.run(['git', 'apply', '--check', '-'], cwd=root, input=patch_text.encode('utf-8'), check=True)
-            subprocess.run(['git', 'apply', '-'], cwd=root, input=patch_text.encode('utf-8'), check=True)
+            subprocess.run(['git', 'apply', '--check', '-'], cwd=root, input=patch_text, check=True)
+            subprocess.run(['git', 'apply', '-'], cwd=root, input=patch_text, check=True)
             actual = {p.name: p.read_bytes().decode("utf-8") for p in root.iterdir() if p.is_file()}
             self.assertEqual(actual, after)
 
@@ -383,7 +384,7 @@ class RealSandboxTest(unittest.TestCase):
                 self.assertEqual(browser['exit_code'], 0, browser)
                 snapshot = call('browser_execute', args=['snapshot'], timeout_seconds=30)
                 self.assertIn('Browser ready', snapshot['stdout'])
-                for args in (["screenshot"], ["screenshot", "--full"]):
+                for args in (["screenshot"], ["screenshot", "--full"], ["screenshot", "saved.png"]):
                     image_result = execute_tool('browser_execute', json.dumps({'args': args, 'timeout_seconds': 30}))
                     self.assertIsInstance(image_result, list)
                     metadata = json.loads(image_result[0]['text'])['screenshot']
@@ -391,6 +392,9 @@ class RealSandboxTest(unittest.TestCase):
                     self.assertEqual(image[:8], b'\x89PNG\r\n\x1a\n')
                     self.assertEqual(struct.unpack('>II', image[16:24]), (metadata['width'], metadata['height']))
                     self.assertEqual(len(image), metadata['bytes'])
+                    if "path" in metadata:
+                        saved = call('bash', command='sha256sum saved.png', timeout_seconds=5)
+                        self.assertIn(hashlib.sha256(image).hexdigest(), saved['stdout'])
                 leftovers = call('bash', command="find /tmp -maxdepth 1 -name 'harness-screenshot-*' -print", timeout_seconds=5)
                 self.assertEqual(leftovers['stdout'], '')
                 public = call('browser_execute', args=['open', 'https://example.com'], timeout_seconds=30)
@@ -434,5 +438,5 @@ class RealSandboxTest(unittest.TestCase):
             self.assertFalse((second_export / 'review.md').exists())
             self.assertEqual((second_export / 'workspace/new.txt').read_text(), 'updated')
             self.assertIn('+    return a + b', (second_export / 'changes.patch').read_text())
-            self.assertEqual(len(list(box.output.iterdir())), 2)
+            self.assertEqual(len(list(box.output.iterdir())), 3)
             self.assertNotIn(box.name, box._cli('ls', '--format', 'json'))

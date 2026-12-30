@@ -1,4 +1,5 @@
 import base64
+from contextlib import chdir
 import json
 import os
 import struct
@@ -142,8 +143,61 @@ class ScreenshotTests(unittest.TestCase):
                     browser_execute(["screenshot"], 20)
             self.assertFalse(paths[-1].parent.exists())
 
-    def test_explicit_paths_and_command_help_keep_normal_cli_behavior(self):
-        for args in (["screenshot", "/tmp/saved.png"], ["screenshot", "--help"]):
+    def test_saved_png_is_preserved_and_attached_in_one_capture(self):
+        with tempfile.TemporaryDirectory(prefix="saved screenshots ") as directory:
+            path = Path(directory) / "og.png"
+            for options in ([str(path)], [str(path), "--full"], ["--full", str(path)], ["-f", str(path)]):
+                args = ["screenshot", *options]
+                def capture(command, timeout):
+                    flags = [arg for arg in options if arg in ("--full", "-f")]
+                    self.assertEqual(command, ["/usr/local/bin/agent-browser", "screenshot", str(path), *flags])
+                    path.write_bytes(PNG)
+                    return {"exit_code": 0, "timed_out": False}
+                with self.subTest(args=args), patch("sandbox_worker._run_command", side_effect=capture) as run:
+                    result = browser_execute(args, 30)
+                    run.assert_called_once()
+                    self.assertEqual(path.read_bytes(), PNG)
+                    self.assertEqual(base64.b64decode(result["image_url"].split(",", 1)[1]), PNG)
+                    self.assertEqual(result["screenshot"]["path"], str(path))
+                    self.assertIn("saved", result["stdout"])
+
+    def test_relative_saved_path_is_resolved_from_worker_workspace(self):
+        with tempfile.TemporaryDirectory() as directory, chdir(directory):
+            path = Path("assets/og.png")
+            def capture(command, timeout):
+                self.assertEqual(command[2], str(path.absolute()))
+                path.parent.mkdir()
+                path.write_bytes(PNG)
+                return {"exit_code": 0, "timed_out": False}
+            with patch("sandbox_worker._run_command", side_effect=capture):
+                result = browser_execute(["screenshot", str(path)], 30)
+            self.assertEqual(result["screenshot"]["path"], "assets/og.png")
+            self.assertEqual(path.read_bytes(), PNG)
+            self.assertEqual(base64.b64decode(result["image_url"].split(",", 1)[1]), PNG)
+
+    def test_saved_png_reuses_attachment_safety_checks(self):
+        with tempfile.TemporaryDirectory() as directory:
+            path = Path(directory) / "saved.png"
+            for image in (b"not a PNG", PNG + b"x" * FILE_LIMIT,
+                          PNG[:16] + struct.pack(">II", 4000, 2001) + PNG[24:]):
+                def capture(command, timeout):
+                    path.write_bytes(image)
+                    return {"exit_code": 0, "timed_out": False}
+                with self.subTest(image_size=len(image)), patch("sandbox_worker._run_command", side_effect=capture):
+                    with self.assertRaises(ValueError):
+                        browser_execute(["screenshot", str(path)], 30)
+                    self.assertEqual(path.read_bytes(), image)
+            path.unlink()
+            source = Path(directory) / "source.png"
+            source.write_bytes(PNG)
+            path.symlink_to(source)
+            with patch("sandbox_worker._run_command", return_value={"exit_code": 0, "timed_out": False}):
+                with self.assertRaises(OSError):
+                    browser_execute(["screenshot", str(path)], 30)
+
+    def test_advanced_options_and_help_keep_normal_cli_behavior(self):
+        for args in (["screenshot", "--help"], ["screenshot", "--annotate", "/tmp/saved.png"],
+                     ["screenshot", "body"], ["screenshot", "--screenshot-format", "jpeg"]):
             with patch('sandbox_worker._run_command', return_value={"exit_code": 0}) as run:
                 self.assertEqual(browser_execute(args, 20), {"exit_code": 0})
                 run.assert_called_once_with(["/usr/local/bin/agent-browser", *args], 20)

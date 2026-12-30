@@ -1,5 +1,6 @@
 """One mountless sbx session, shared by every tool in a chat."""
 
+from hashlib import sha256
 import json
 import os
 import re
@@ -13,10 +14,11 @@ import urllib.request
 from uuid import uuid4
 
 from display import print_file_changes
+from patches import binary_changes, make_patch, make_review_input, write_files
 from viewer import open_dashboard
 from sandbox_worker import (
     FILE_LIMIT, PRIVATE_HTTP_TARGETS, PRIVATE_TCP_TARGETS, SKIP, TAVILY_PLACEHOLDER,
-    protected, validate_snapshot,
+    decode_file, encode_file, file_bytes, protected, validate_snapshot,
 )
 
 IMAGE_FILE = Path(os.getenv("XDG_CACHE_HOME") or Path.home() / ".cache") / "agent-harness/browser-image.txt"
@@ -71,34 +73,10 @@ def project_snapshot(repo):
         if not path.exists():  # A tracked file already deleted in the working tree.
             continue
         if not path.is_file() or path.stat().st_size > FILE_LIMIT:
-            raise SandboxError(f"Expected a text file of at most 1 MiB: {name}")
-        files[name] = path.read_bytes().decode('utf-8')
+            raise SandboxError(f"Expected a file of at most 1 MiB: {name}")
+        files[name] = encode_file(file_bytes(path))
         validate_snapshot(files)
     return files
-
-
-def _write_files(root, files):
-    root.mkdir()
-    for name, content in files.items():
-        path = root / name
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_bytes(content.encode("utf-8"))
-
-
-def make_patch(before, after):
-    """Let Git produce a patch, including additions, deletions, and empty files."""
-    with tempfile.TemporaryDirectory() as directory:
-        root = Path(directory)
-        for side, files in (("a", before), ("b", after)):
-            _write_files(root / side, files)
-        result = subprocess.run(
-            ["git", "diff", "--no-index", "--no-ext-diff", "--no-textconv",
-             "--no-renames", "--no-prefix", "--", "a", "b"],
-            cwd=root, capture_output=True,
-        )
-        if result.returncode not in (0, 1):  # Git returns 1 when files differ.
-            raise SandboxError(f"Patch export failed: {result.stderr}")
-        return result.stdout.decode("utf-8")
 
 
 class Sandbox:
@@ -115,6 +93,7 @@ class Sandbox:
         self.created = False
         self.ready = False
         self.exported_files = None
+        self.review_input_hash = None
         self.dashboard_url = None
 
     def _cli(self, *args, stdin=None, timeout=30, allowed=(0,)):
@@ -307,22 +286,33 @@ class Sandbox:
         previous = self.exported_files if self.exported_files is not None else self.baseline
         if skip_unchanged and files == previous:
             return
-        workspace = self.output / 'workspace'
-        patch_path = self.output / 'changes.patch'
-        review_path = self.output / 'review.md'
-        if any(path.is_symlink() for path in (self.output, workspace, patch_path, review_path)):
+        artifacts = ("workspace", "changes.patch", "review-input.json", "review.md")
+        if self.output.exists() and not self.output.is_dir():
+            raise SandboxError('Export destination must be a directory')
+        if self.output.is_symlink() or any((self.output / name).is_symlink() for name in artifacts):
             raise SandboxError('Export destinations must not be symlinks')
-        if self.repo.is_relative_to(workspace.resolve()):
-            raise SandboxError('Export workspace must not contain the source project')
+        if self.repo.is_relative_to(self.output.resolve()):
+            raise SandboxError('Export directory must not contain the source project')
         patch = make_patch(self.baseline, files)
-        self.output.mkdir(parents=True, exist_ok=True)
-        review_path.unlink(missing_ok=True)
-        patch_path.unlink(missing_ok=True)
-        if workspace.exists():
-            shutil.rmtree(workspace)
-        _write_files(workspace, files)
-        patch_path.write_text(patch, encoding='utf-8')
+        review_input = json.dumps(make_review_input(self.baseline, files, patch), indent=2).encode("utf-8")
+        # Stage a complete export before replacing the previous task's artifacts.
+        with tempfile.TemporaryDirectory(prefix='.harness-export-', dir=self.output.parent) as directory:
+            staged = Path(directory) / 'new'
+            staged.mkdir()
+            write_files(staged / 'workspace', files)
+            (staged / 'changes.patch').write_bytes(patch)
+            (staged / 'review-input.json').write_bytes(review_input)
+            previous_output = Path(directory) / 'previous'
+            if self.output.exists():
+                self.output.rename(previous_output)
+            try:
+                staged.rename(self.output)
+            except BaseException:
+                if previous_output.exists():
+                    previous_output.rename(self.output)
+                raise
         self.exported_files = files
+        self.review_input_hash = sha256(review_input).hexdigest()
         print(f'Exported workspace and patch: {self.output}')
         if patch:
             print_file_changes(self.baseline, files)
@@ -332,12 +322,18 @@ class Sandbox:
         """Apply the reviewed export if its affected host files still match the baseline."""
         if self.exported_files is None:
             raise ValueError('Export the sandbox changes before applying')
-        expected = make_patch(self.baseline, self.exported_files).encode('utf-8')
+        expected = make_patch(self.baseline, self.exported_files)
         if reviewed_patch != expected:
             raise ValueError('Patch differs from the exported changes; not applied')
+        manual = [
+            row["path"] for row in binary_changes(self.baseline, self.exported_files)
+            if not row["auto_apply"]
+        ]
+        if manual:
+            raise ValueError(f"Binary changes require manual application: {', '.join(manual)}")
         for name in sorted(self.baseline.keys() | self.exported_files.keys()):
-            expected_text = self.baseline.get(name)
-            if expected_text == self.exported_files.get(name):
+            original = self.baseline.get(name)
+            if original == self.exported_files.get(name):
                 continue
             path = self.repo / name
             if (
@@ -346,11 +342,10 @@ class Sandbox:
                        if parent.is_relative_to(self.repo))
             ):
                 raise SandboxError(f'Unsafe affected path: {name!r}')
-            if expected_text is None:
+            if original is None:
                 matches = not path.exists()
             elif path.is_file():
-                with path.open('rb') as stream:
-                    matches = stream.read(FILE_LIMIT + 1) == expected_text.encode('utf-8')
+                matches = file_bytes(path) == decode_file(original)
             else:
                 matches = False
             if not matches:

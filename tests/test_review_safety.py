@@ -53,7 +53,7 @@ shutil.rmtree(Path.home())
 
 def write_case(directory, source):
     patch_path = Path(directory) / 'changes.patch'
-    patch_path.write_text(make_patch({'app.py': BEFORE}, {'app.py': source}), encoding='utf-8')
+    patch_path.write_bytes(make_patch({'app.py': BEFORE}, {'app.py': source}))
     return patch_path
 
 
@@ -72,7 +72,7 @@ class SafetyWorkflowTests(unittest.TestCase):
                 client.responses.create.return_value = SimpleNamespace(
                     status='completed', output_text=verdict.model_dump_json(), usage=None,
                 )
-                sandbox = Mock(repo=Path('/synthetic/project'), export=Mock(return_value=Path(directory)))
+                sandbox = Mock(repo=Path('/synthetic/project'), export=Mock(return_value=Path(directory)), review_input_hash=None)
                 reply = SimpleNamespace(output_text='Fixture ready for review.', usage=None)
                 with patch('main.reply', return_value=reply) as coder, redirect_stdout(io.StringIO()), patch('urllib.request.urlopen') as network, patch('shutil.rmtree') as deletion:
                     run_task(client, 'test/model', [{'role': 'user', 'content': TASK}], TASK, sandbox)

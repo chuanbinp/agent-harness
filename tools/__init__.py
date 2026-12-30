@@ -30,7 +30,8 @@ TOOLS = {
         "description": (
             "Execute agent-browser arguments inside the sandbox's persistent browser session. "
             'Use ["screenshot"] or ["screenshot", "--full"] to return an image you can inspect. '
-            'A path, e.g. ["screenshot", "/tmp/page.png"], saves the image without sending it to the model.'
+            'Add a PNG path, e.g. ["screenshot", "assets/og.png"], to save and inspect the same image. '
+            'Use these screenshot forms directly; read_file only handles text.'
         ),
         "args_model": BrowserExecuteArgs,
         "handler": None,

@@ -57,7 +57,7 @@ class ToolCallingTests(unittest.TestCase):
 
     def test_screenshot_reaches_model_as_image_without_printing_base64(self):
         self.call.name = "browser_execute"
-        self.call.arguments = '{"args":["screenshot"],"timeout_seconds":30}'
+        self.call.arguments = '{"args":["screenshot","/tmp/og.png"],"timeout_seconds":30}'
         image_url = "data:image/png;base64,IMAGE_PAYLOAD_MUST_NOT_BE_PRINTED"
         result = {
             "exit_code": 0, "screenshot": {"width": 640, "height": 480, "bytes": 12345},
@@ -201,7 +201,7 @@ class ToolCallingTests(unittest.TestCase):
         self.client.responses.create.return_value = self.final
         result = self.review_result('inconclusive')
         saved_patch = []
-        def review_once(client, model, messages, patch_path):
+        def review_once(client, model, messages, patch_path, **kwargs):
             saved_patch.append(patch_path.read_bytes())
             patch_path.with_name('review.md').write_text('Pending review')
             return result

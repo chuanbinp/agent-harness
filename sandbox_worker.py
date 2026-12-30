@@ -22,6 +22,7 @@ FILE_LIMIT = 1024 * 1024
 MAX_FILES = 500
 COMMAND_OUTPUT_LIMIT = 16 * 1024
 SCREENSHOT_PIXEL_LIMIT = 8_000_000
+SCREENSHOT_FLAGS = {"--full", "-f"}
 TOTAL_LIMIT = 10 * FILE_LIMIT
 TAVILY_PLACEHOLDER = "sbx-harness-tavily"
 PRIVATE_HTTP_TARGETS = (
@@ -45,11 +46,52 @@ def protected(name):
     )
 
 
+def encode_file(data):
+    try:
+        text = data.decode("utf-8")
+        if "\0" not in text:
+            return text
+    except UnicodeDecodeError:
+        pass
+    return {"base64": base64.b64encode(data).decode("ascii")}
+
+
+def decode_file(content):
+    if isinstance(content, str):
+        data = content.encode("utf-8")
+    elif isinstance(content, dict) and set(content) == {"base64"}:
+        encoded = content["base64"]
+        if not isinstance(encoded, str) or len(encoded) > 4 * ((FILE_LIMIT + 2) // 3):
+            raise ValueError("Invalid or oversized Base64 file")
+        try:
+            data = base64.b64decode(encoded, validate=True)
+        except ValueError:
+            raise ValueError("Invalid Base64 file") from None
+    else:
+        raise ValueError("Expected UTF-8 text or a Base64 file")
+    if len(data) > FILE_LIMIT:
+        raise ValueError("File exceeds 1 MiB")
+    return data
+
+
+def file_bytes(path):
+    descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+    with os.fdopen(descriptor, "rb") as stream:
+        if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
+            raise ValueError(f"Expected a regular file: {path}")
+        data = stream.read(FILE_LIMIT + 1)
+    if len(data) > FILE_LIMIT:
+        raise ValueError(f"File exceeds 1 MiB: {path}")
+    return data
+
+
 def validate_snapshot(files):
     if not isinstance(files, dict) or len(files) > MAX_FILES:
         raise ValueError("Workspace must contain at most 500 files")
     total = 0
     for name, content in files.items():
+        if not isinstance(name, str):
+            raise ValueError("Expected relative file paths")
         path = PurePosixPath(name)
         if (
             not name
@@ -61,14 +103,19 @@ def validate_snapshot(files):
             or protected(name)
         ):
             raise ValueError(f"Unsafe export path: {name!r}")
-        if path == PurePosixPath('.') or not isinstance(content, str):
-            raise ValueError("Expected relative paths and UTF-8 text")
+        if path == PurePosixPath('.'):
+            raise ValueError("Expected a relative file path")
         if any(parent.as_posix() in files for parent in path.parents if parent != PurePosixPath(".")):
             raise ValueError("A file cannot also be a parent directory")
-        size = len(content.encode("utf-8"))
-        total += size
-        if size > FILE_LIMIT or total > TOTAL_LIMIT:
-            raise ValueError("Workspace exceeds 1 MiB per file or 10 MiB total")
+        try:
+            data = decode_file(content)
+            if encode_file(data) != content:
+                raise ValueError("File encoding is not canonical")
+        except ValueError as error:
+            raise ValueError(f"{name}: {error}") from None
+        total += len(data)
+        if total > TOTAL_LIMIT:
+            raise ValueError("Workspace exceeds 10 MiB total")
 
 
 def _resolve_path(path):
@@ -82,13 +129,10 @@ def _resolve_path(path):
 
 def read_file(path):
     target = _resolve_path(path)
-    if not stat.S_ISREG(target.stat().st_mode):
-        raise ValueError("Expected a regular file")
-    with target.open('rb') as stream:
-        content = stream.read(FILE_LIMIT + 1)
-    if len(content) > FILE_LIMIT:
-        raise ValueError("File exceeds 1 MiB")
-    return {"path": path, "content": content.decode("utf-8")}
+    content = encode_file(file_bytes(target))
+    if not isinstance(content, str):
+        raise ValueError(f"Cannot read binary file as UTF-8 text: {path}")
+    return {"path": path, "content": content}
 
 
 def write_file(path, content):
@@ -152,34 +196,38 @@ def browser_help(command):
 
 
 def browser_execute(args, timeout_seconds):
-    if args in (["screenshot"], ["screenshot", "--full"]):
-        return _screenshot(args, timeout_seconds)
+    if args[0] == "screenshot":
+        paths = [arg for arg in args[1:] if arg not in SCREENSHOT_FLAGS]
+        if not paths:
+            return _screenshot(args, timeout_seconds)
+        if (
+            len(paths) == 1 and not paths[0].startswith("-")
+            and Path(paths[0]).suffix.lower() == ".png"
+        ):
+            return _screenshot(args, timeout_seconds, saved_path=paths[0])
     return _run_command(["/usr/local/bin/agent-browser", *args], timeout_seconds)
 
 
-def _screenshot(args, timeout_seconds):
+def _screenshot(args, timeout_seconds, *, saved_path=None):
     with tempfile.TemporaryDirectory(prefix="harness-screenshot-") as directory:
-        path = Path(directory) / "page.png"
+        path = Path(saved_path).absolute() if saved_path is not None else Path(directory) / "page.png"
+        flags = [arg for arg in args[1:] if arg in SCREENSHOT_FLAGS]
         result = _run_command(
-            ["/usr/local/bin/agent-browser", "screenshot", str(path), *args[1:]],
-            timeout_seconds,
+            ["/usr/local/bin/agent-browser", "screenshot", str(path), *flags], timeout_seconds,
         )
         if result["exit_code"] != 0 or result["timed_out"]:
             return result
-        descriptor = os.open(path, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
-        with os.fdopen(descriptor, "rb") as stream:
-            if not stat.S_ISREG(os.fstat(stream.fileno()).st_mode):
-                raise ValueError("Screenshot must be a regular PNG file")
-            image = stream.read(FILE_LIMIT + 1)
-        if len(image) > FILE_LIMIT:
-            raise ValueError("Screenshot exceeds 1 MiB; use a smaller viewport")
+        image = file_bytes(path)
         if len(image) < 33 or image[:16] != b"\x89PNG\r\n\x1a\n\x00\x00\x00\rIHDR":
             raise ValueError("Invalid PNG screenshot")
         width, height = struct.unpack(">II", image[16:24])
         if not width or not height or width * height > SCREENSHOT_PIXEL_LIMIT:
             raise ValueError("Screenshot exceeds 8 million pixels or has invalid dimensions")
-        result["stdout"] = "Screenshot captured and attached to the model."
+        status = f"Screenshot saved to {saved_path}" if saved_path is not None else "Screenshot captured"
+        result["stdout"] = status + " and attached to the model."
         result["screenshot"] = {"width": width, "height": height, "bytes": len(image)}
+        if saved_path is not None:
+            result["screenshot"]["path"] = saved_path
         result["image_url"] = "data:image/png;base64," + base64.b64encode(image).decode("ascii")
         return result
 
@@ -223,7 +271,9 @@ def web_search(query):
 def load(files):
     validate_snapshot(files)
     for name, content in files.items():
-        write_file(name, content)
+        target = _resolve_path(name)
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(decode_file(content))
     return {"files": len(files)}
 
 
@@ -233,10 +283,10 @@ def snapshot():
         dirs[:] = [name for name in dirs if name not in SKIP]
         for name in dirs + names:
             if (Path(parent) / name).is_symlink():
-                raise ValueError("Cannot export symlinks")
+                raise ValueError(f"Cannot export symlink: {Path(parent) / name}")
         for name in names:
             path = (Path(parent) / name).as_posix()
-            files[path] = read_file(path)["content"]
+            files[path] = encode_file(file_bytes(path))
             validate_snapshot(files)
     return files
 
