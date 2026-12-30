@@ -1,6 +1,6 @@
 # Agent Harness from scratch
 
-[Capabilities](#capabilities) · [Demo](#demo) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Usage](#usage) · [Dev](#dev) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
+[Capabilities](#capabilities) · [Demo](#demo) · [Architecture](#architecture) · [Sandbox](#sandbox-isolation) · [Review gate](#review-fix-apply) · [Agent loop & tools](#agent-loop-and-tools) · [Usage](#usage) · [Dev](#dev) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
 
 A Python coding agent built from scratch with the **OpenAI Responses API through
 OpenRouter**. Conversation history, tool dispatch, execution limits, and the
@@ -9,23 +9,27 @@ review/fix loop are ordinary Python, with no agent framework.
 ## Capabilities
 
 [![Agent runtime](assets/badges/agent-orchestration.svg)](#agent-loop-and-tools)
-[![Sandbox isolation](assets/badges/sandbox-isolation.svg)](#architecture)
+[![Sandbox isolation](assets/badges/sandbox-isolation.svg)](#sandbox-isolation)
 [![Credential boundaries](assets/badges/credential-isolation.svg)](#tavily-credentials-stay-on-the-host)
 [![Review & patch integrity](assets/badges/security-review.svg)](#review-fix-apply)
 [![Failure-path testing](assets/badges/failure-testing.svg)](#verification)
 
-- **Bounded agent execution:** [typed tool dispatch](tools/__init__.py), command timeouts, bounded output, and recoverable tool errors.
-- **Verified execution boundaries:** [mountless sandboxing](sandbox.py) with
-  filesystem, credential, and private-network probes before project files are loaded.
+- **Bounded agent execution:** [typed tool dispatch](tools/__init__.py), command timeouts,
+  bounded output, and recoverable tool errors.
+- **Verified execution boundaries:** [mountless sandboxing](#sandbox-isolation) with
+  filesystem, credential, and private-network probes
+  before project files are loaded.
 - **Host-held credentials:** model requests stay on the host; Tavily authentication
   is [injected by the proxy](#tavily-credentials-stay-on-the-host) while search and
   browser tools execute in Linux.
-- **Controlled code delivery:** [independent security review](review.py), bounded
-  fix attempts, exact reviewed-patch checks, and [host conflict detection](tests/test_apply.py)
-  before applying changes. Failed or inconclusive reviews leave changes pending.
-- **Failure-path verification:** [regression tests](tests/) cover invalid tool
-  arguments, execution limits, review outages, malicious patch fixtures, symlink
-  rejection, and concurrent host edits.
+- **Controlled code delivery:** [independent security review](#review-fix-apply), bounded
+  fix attempts, exact reviewed-patch checks, and
+  host conflict detection before applying changes.
+  Failed or inconclusive reviews leave changes pending.
+- **Failure-path verification:** [regression tests](#verification) cover invalid tool
+  arguments, execution limits, review outages,
+  malicious patch fixtures, symlink rejection,
+  and concurrent host edits.
 
 **Built with**
 
@@ -40,8 +44,9 @@ review/fix loop are ordinary Python, with no agent framework.
 
 ## Demo
 
-Building a landing page with sandboxed tools, browser feedback, and security
-review.
+Building a landing page with sandboxed tools, browser feedback, and security review
+
+**Live demo:** [froyo-demo.chuanbinphoe.site](https://froyo-demo.chuanbinphoe.site/)
 
 https://github.com/user-attachments/assets/1f856816-3393-4643-a20c-ae61b48dd34f
 
@@ -60,16 +65,53 @@ https://github.com/user-attachments/assets/1f856816-3393-4643-a20c-ae61b48dd34f
 
 ![Architecture: host agent and review gate, sandboxed tools, Tavily search, browser dashboard, and OpenRouter](assets/architecture.svg)
 
-- **Sandboxed execution:** one mountless Docker sandbox per session, a pinned
-  image, and 2 CPUs / 2 GiB RAM. Public web access is enabled; private networks
-  are blocked. Filesystem and connection probes verify isolation before tools
-  run. API keys stay on the host; Tavily authentication is injected by the proxy.
-- **Review-gated changes:** an independent, tool-free model request checks each
-  patch for dangerous code and exploitable security risks. Before applying it,
-  the runner verifies the reviewed bytes, affected host files, paths, and
-  `git apply --check`. Unrelated local edits are preserved.
+- **[Sandboxed execution](#sandbox-isolation):** tools run in an isolated Linux
+  workspace while the agent loop and API credentials stay on the host.
+- **[Review-gated changes](#review-fix-apply):** exported patches pass security
+  review, integrity checks, and host conflict detection before application.
 
-## Agent loop and tools
+### Sandbox isolation
+
+Every tool shares one mountless Docker Linux sandbox per session, using a
+[digest-pinned browser image](#image-build) and **2 CPUs / 2 GiB RAM**.
+
+- **Separate workspace:** tools edit a copied project inside Linux. Exported
+  changes pass the [review gate](#review-fix-apply) before modifying the host repository.
+- **Verified startup:** mount, host-file, credential, and network probes must pass
+  before project files are loaded. Network checks require matching proxy deny logs;
+  a failed check aborts startup and triggers cleanup.
+- **Controlled access:** public HTTP/HTTPS is allowed; private networks and
+  cloud-metadata addresses are blocked. API keys stay on the host, e.g. 
+  [Tavily authentication](#tavily-credentials-stay-on-the-host) is injected by the proxy.
+- **Session cleanup:** normal exit removes the sandbox and its localhost dashboard
+  forwarding; exported task artifacts remain in `.agent-harness/`.
+
+### Review, fix, apply
+
+![Review, fix, and apply: checked success path, bounded fixes, and blocked application](assets/review-workflow.svg)
+
+An independent, tool-free model request checks each patch for dangerous code and
+exploitable security risks. Before applying it, the runner verifies the reviewed
+bytes, affected host files, paths, and `git apply --check`. Unrelated local edits
+are preserved.
+
+Only changed workspace files trigger export and review. Security findings get up
+to two automatic fix attempts; failed or inconclusive reviews leave changes
+pending. Content feedback stays in `review.md` as non-blocking notes. Model review
+is probabilistic; application tests remain necessary to establish correctness.
+
+The latest task artifacts live in `.agent-harness/`: the edited `workspace/`,
+`changes.patch`, `review-input.json`, and `review.md`. Approved patches are applied
+to the host Git repository and advance the baseline. The harness does not commit
+or push.
+
+Snapshots and patches preserve binary assets. Recognized images and fonts can
+apply after text review; `review.md` records that their binary contents were not
+inspected. Other binary changes require manual application.
+
+Limits: 1 MiB per file, 500 files / 10 MiB per snapshot, 1 MB per text diff, and 32 MiB per complete patch.
+
+### Agent loop and tools
 
 The loop sends history and tool schemas to `client.responses.create()`, validates
 arguments with Pydantic, executes tools in the sandbox, and returns results with
@@ -88,28 +130,8 @@ Search finds sources through an API; the browser opens useful results. Browser
 state persists across tool calls. A **localhost dashboard** shows the live viewport
 and activity without moving Chromium outside the sandbox.
 
-## Review, fix, apply
-
-![Review, fix, and apply: checked success path, bounded fixes, and blocked application](assets/review-workflow.svg)
-
-Only changed workspace files trigger export and review. Security findings get up
-to two automatic fix attempts; failed or inconclusive reviews leave changes
-pending. Content feedback stays in `review.md` as non-blocking notes. Model review
-is probabilistic; application tests remain necessary to establish correctness.
-
-The latest task artifacts live in `.agent-harness/`: the edited `workspace/`,
-`changes.patch`, `review-input.json`, and `review.md`. Approved patches are applied
-to the host Git repository and advance the baseline. The harness does not commit
-or push.
-
-Snapshots and patches preserve binary assets. Recognized images and fonts can
-apply after text review; `review.md` records that their binary contents were not
-inspected. Other binary changes require manual application. File tools remain
-UTF-8 text-only. Limits: 1 MiB per file, 10 MiB per snapshot, 100 KB of reviewed
-text, and 32 MiB per complete patch.
-
 ## Usage
-
+### Install
 Requires a Unix host, Python 3.12+, `uv`, Git, Docker Desktop, and the standalone
 Docker Sandboxes CLI (`sbx`, tested with v0.57.0).
 
@@ -175,7 +197,7 @@ and the sbx daemon first. For application-only removal, use
 `uv tool uninstall agent-harness`.
 
 ## Dev
-
+### Run
 From the harness checkout, install dependencies and create a local credential file:
 
 ```sh
