@@ -23,3 +23,6 @@ dist/
 docs/
 
 .agent-harness/
+
+# Local recordings; the README embeds the GitHub-hosted demo.
+/assets/video/

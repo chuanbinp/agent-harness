@@ -1,6 +1,6 @@
 # Agent Harness from scratch
 
-[Capabilities](#capabilities) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Usage](#usage) · [Dev](#dev) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
+[Capabilities](#capabilities) · [Demo](#demo) · [Architecture](#architecture) · [Agent loop & tools](#agent-loop-and-tools) · [Review gate](#review-fix-apply) · [Usage](#usage) · [Dev](#dev) · [Verification](#verification) · [Browser & search](#tools-browser-and-search-inside-the-sandbox)
 
 A Python coding agent built from scratch with the **OpenAI Responses API through
 OpenRouter**. Conversation history, tool dispatch, execution limits, and the
@@ -37,6 +37,24 @@ review/fix loop are ordinary Python, with no agent framework.
 [![Pydantic](assets/badges/pydantic.svg)](tools/)
 [![agent-browser + Chromium](assets/badges/browser.svg)](browser/Dockerfile)
 [![Tavily](assets/badges/tavily.svg)](sandbox_worker.py)
+
+## Demo
+
+Building a landing page with sandboxed tools, browser feedback, and security
+review.
+
+https://github.com/user-attachments/assets/1f856816-3393-4643-a20c-ae61b48dd34f
+
+**Explanation for Turns 1 & 2**
+1. **Create** 
+- Agent researches a new Queenstown froyo shop, plan and build the landing page in the sandbox.
+- Port forwarding allows us to inspect it's browser usage.
+- Lastly, it performs code security review and apply the changes.   
+
+2. **Refine** 
+- Fix the hero SVG so the froyo sits inside the cup and its label
+   fits, check the updated page iteratively
+- Review and apply the patch.
 
 ## Architecture
 
@@ -217,11 +235,7 @@ the dashboard shows Chromium's live viewport and browser activity.
 
 **Visual feedback:** `browser_execute` with `args: ["screenshot"]` (viewport) or
 `["screenshot", "--full"]` (full page) returns images to a vision-capable model
-for desktop/mobile UI iteration. PNGs are checked inside Linux (**1 MiB / 8 million
-pixels**) and sent through OpenRouter to the provider. Add a PNG path, e.g.
-`["screenshot", "assets/og.png"]`, to save and inspect the same capture. Pathless
-captures are deleted after encoding; saved files remain. The terminal shows
-metadata only. Treat image contents as untrusted.
+for desktop/mobile UI iteration.
 
 ### Tavily credentials stay on the host
 
