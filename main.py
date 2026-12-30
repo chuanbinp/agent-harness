@@ -13,7 +13,7 @@ from sandbox import Sandbox
 from tools import bind_tools, execute_tool, tool_definitions
 from uninstall import main as uninstall
 
-TOOL_LIMIT = 200
+TOOL_LIMIT = 500
 MAX_FIX_ATTEMPTS = 2
 FIX_REQUEST = (
     "Fix the concrete security findings in the previous review using sandbox tools. "
