@@ -48,7 +48,9 @@ Building a landing page with sandboxed tools, browser feedback, and security rev
 
 **Demo site created in this video:** [froyo-demo.chuanbinphoe.site](https://froyo-demo.chuanbinphoe.site/)
 
-[![Play the Agent Harness demo](assets/demo-cover.png)](https://chuanbinphoe.site/videos/agent-harness-demo.mp4)
+![Agent Harness demo showing browser feedback and security review](assets/demo-cover.png)
+
+https://github.com/user-attachments/assets/1f856816-3393-4643-a20c-ae61b48dd34f
 
 **Explanation for Turns 1 & 2**
 1. **Create** 
